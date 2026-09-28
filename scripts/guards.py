@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""
+guards.py — 护栏插件层（L2 重构 · Karpathy 对抗「if 花园」）
+
+把 purify.py 里散落的"判定/剔除/分类"逻辑抽成**统一接口的护栏（Guard）**，
+让提纯主循环从一长串 if 变成 `for g in GUARD_CHAIN: g(ctx, known)`。
+
+设计（Minimalist Constructionism）：
+- 所有"这条 raw 该不该出报告 / 属于哪类"的策略集中在此，purify 只负责装配 ItemCtx 与渲染。
+- 每个 Guard 是 `Callable[[ItemCtx, known], None]`，原地修改 ctx（设 drop / 填 is_welfare / 填 is_known）。
+- 命中 drop 的护栏短路后续，避免无谓计算。
+- 新增策略 = 写一个函数并 append 到 GUARD_CHAIN，主循环零改动（可插拔）。
+
+迁移自 purify.py（语义逐字一致）：福利闸门、已知基线命中、游戏/课程硬剔除。
+零依赖：仅标准库。
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Callable
+
+# ============ 福利区相关性闸门（用户怒点修复：限免热榜搬运伪装成信息差）============
+# 用户画像：AI/编程/开发/自托管/算力云/自动化/效率/副业赚钱/产品/认知 ——
+# 福利须"对他成长有用 + 小众稀缺"，不是"只要是免费的"。
+WELFARE_SOURCES = ("免费", "福利")
+# Discourse 论坛福利分类（Linux.do 福利羊毛 cat=36，含「富可敌国」子版）——这类帖子即福利型信息差
+WELFARE_CATS = {36}
+WELFARE_DEV_WHITELIST = ("免费服务", "免费API", "免费书", "永久免费LLM", "免费额度服务", "免费好物", "免费替代")
+# 相关域（命中其一才算"对他有用的福利"）
+WELFARE_RELEVANT = (
+    "AI", "人工智能", "LLM", "大模型", "GPT", "Claude", "Gemini", "DeepSeek", "通义", "千问",
+    "机器学习", "深度学习", "神经网络", "智能体", "agent", "机器人", "bot", "模型",
+    "编程", "代码", "开发", "程序员", "开源", "dev", "API", "sdk", "库", "框架",
+    "paas", "saas", "hosting", "托管", "存储", "数据库", "redis", "postgres", "mysql",
+    "自托管", "self-hosted", "docker", "服务器", "云", "算力", "gpu", "vps", "主机", "cdn", "linux",
+    "自动化", "脚本", "工作流", "效率", "生产力", "爬虫",
+    "副业", "赚钱", "变现", "创业", "额度", "免费资源", "资源", "工具",
+    "设计", "产品", "前端", "后端", "运维", "安全", "隐私",
+)
+# ============ 福利类型粗判（2026-09-06 用户怒点根治）============
+# 事故：entity.py 曾用单字"送"判福利 → 「沙溢胡可送两儿子去英国读书」（娱乐热搜）、
+#       「无需送检500元买到检测报告」（灰色新闻）被标成"免费额度"，评分加权后爬上
+#       digest「该动手」席位第 1。用户原话："你是真的傻子吗，为什么给我这个。"
+# 根治规则：
+#   1) 单字"送"不再是福利信号——必须命中强福利词（免费/额度/白嫖/羊毛/限免/兑换码…）；
+#   2) 娱乐/家庭叙事词一票否决（双保险，防"明星免费代言"类漏网）。
+WELFARE_STRONG = (
+    "免费", "额度", "白嫖", "羊毛", "限免", "限时免", "体验卡", "体验资格", "体验券",
+    "优惠码", "优惠券", "折扣", "兑换码", "激活码", "送码", "赠送", "赠品", "新人礼",
+    "注册礼", "注册赠", "补贴", "抵扣", "立减", "free", "voucher", "coupon",
+    # 「送」必须搭配宾语才算福利信号（2026-09-06 用户怒点根治）
+    "注册送", "送会员", "送额度", "送福利", "送时长", "送 token", "送 Token", "免费送", "试用",
+    # 英文（2026-09-25 根治：TG 线报英文羊毛在标注层同样漏，与 digest/entity 词表同步）
+    "giveaway", "100% off", "limited time", "redeem", "promo code", "free tier",
+)
+# 娱乐/家庭/明星叙事一票否决词（真福利标题几乎不可能含这些）
+_WELFARE_NARRATIVE_NOISE = (
+    "离婚", "结婚", "恋爱", "官宣", "综艺", "电视剧", "选秀", "追星", "出轨", "家暴",
+    "婚礼", "花篮", "儿子", "女儿", "生子", "生娃", "明星", "演员", "歌手", "谈恋爱",
+)
+
+
+def _welfare_type_candidate(title: str | None) -> bool:
+    """粗判：标题是否值得标 ai_vendor_welfare_type='免费额度'（供评分先验加权）。
+
+    这是"打福利标签"的闸门，比 _welfare_eligible 更靠前——标错了会直接污染评分
+    （access=4.0 加权）并把噪声推进 digest 福利席位。
+    """
+    t = title or ""
+    if not t:
+        return False
+    if any(w in t for w in _WELFARE_NARRATIVE_NOISE):
+        return False
+    tl = t.lower()
+    return any(w in tl for w in WELFARE_STRONG)
+
+
+# 课程/培训类噪声：免费「课」是大众教育，非信息差
+# 2026-09-26 第三轮：「认证」收窄为「认证考试/资格认证」——「认证」曾把
+# 「实名认证/认证专享」类领取动作误伤（#1491 龙猫送 1000 万 Token、#1425 硅基
+# 流动 16 元代金券，deny 模拟段逮到）。考证书语义仍由两窄词守住。
+COURSE_NOISE = (
+    "课", "课程", "course", "bootcamp", "training", "教程", "培训", "webinar",
+    "exam", "mock", "认证考试", "资格认证", "证书", "刷题", "练习", "考试", "讲座", "masterclass",
+    "class", "udemy", "coursera", "培训班", "学堂",
+)
+
+# AI 信号判定（2026-09-25 用户口径：工具/软件限免只有 AI 相关才收——
+# "这些工具和课程，我不满意……一定过滤"）。ASCII 词用词边界防误伤
+# （"email"/"maintain" 里的 "ai"），中文词子串即可。
+_AI_ASCII = (
+    "ai", "gpt", "chatgpt", "claude", "gemini", "llm", "copilot", "deepseek",
+    "openai", "anthropic", "midjourney", "comfyui", "kling", "runway", "sora",
+    "qwen", "llama", "mistral", "glm", "kimi", "diffusion", "token", "agent",
+    "api", "gpu", "prompt",
+)
+_AI_CJK = (
+    "大模型", "人工智能", "机器学习", "深度学习", "智能体", "生成式", "算力",
+    "通义", "文心", "星火", "豆包", "开源模型", "神经网络", "推理模型",
+)
+_AI_SIGNAL_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(w) for w in _AI_ASCII) + r")\b|" + "|".join(_AI_CJK),
+    re.I,
+)
+
+
+def is_ai_signal(text: str | None) -> bool:
+    """标题/摘要是否含 AI 信号（供闸门决定工具限免类条目的去留）。"""
+    return bool(_AI_SIGNAL_RE.search(text or ""))
+# 消费级/推广类无关域：即使提 AI 也不是对他有用的福利（VPN/机场/消费软件/语言/健身…）
+# 2026-09-26 第三轮：补比赛类——「奖池不算收益」（memory 估值锚口径）落地到福利区
+# 准入：比赛/竞赛帖不进福利置顶区、不占富化预算（此前富化 top15 被比赛帖占 7 席）。
+# 不进 _hard_drop 硬拒：普通区保留（比赛动态本身是 AI 圈信号，只是不算"薅"）。
+WELFARE_OFFTOPIC = (
+    "vpn", "机场", "翻墙", "科学上网", "中转", "代购", "搬砖", "彩票", "赌博", "色情", "引流", "推广",
+    "大赛", "挑战赛", "竞赛", "奖金池",
+    "英语", "日语", "西语", "法语", "韩语", "语言课", "烹饪", "厨艺", "菜谱", "美食",
+    "健身", "瑜伽", "冥想", "减肥", "摄影", "绘画", "钢琴", "吉他", "音乐",
+    "化妆", "美妆", "时尚", "穿搭", "旅游", "育儿", "宠物", "情感", "心理",
+    "星座", "占卜", "手工", "编织", "职场", "面试", "简历", "软技能", "沟通",
+    "管理", "人力资源", "iphone", "android", "手机", "pdf", "视频转换", "清理",
+)
+
+
+def _is_welfare(source_name: str, title: str, category_id: int | None = None) -> bool:
+    """是否福利型信息差：Discourse 福利羊毛分类(cat=36) / 免费资源聚合源 / 标题 Add/New 新服务。"""
+    if category_id in WELFARE_CATS:
+        return True
+    if any(w in source_name for w in WELFARE_SOURCES):
+        return True
+    return title.startswith(("Add ", "Update ", "New ")) and ("free" in title.lower() or "免费" in title)
+
+
+def _welfare_eligible(source_name: str, title: str, category_id: int | None = None) -> bool:
+    """福利区准入闸门（在 _is_welfare 基础上叠加"对他有用 + 非课程/非消费赠品"）。
+
+    返回 True 才进 🎁 福利置顶区；否则降级为普通条目（落 B 级或噪声下沉）。
+    - 天然开发者福利源（GitHub awesome 免费列表）与 Linux.do 羊毛(cat36) 直接放行；
+    - 其余（TG 免费频道等）必须命中相关域，且不能是课程/培训、不能是 VPN/消费软件等无关域。
+    """
+    if not _is_welfare(source_name, title, category_id):
+        return False
+    if category_id in WELFARE_CATS:
+        return True
+    if any(w in source_name for w in WELFARE_DEV_WHITELIST):
+        return True
+    tl = title.lower()
+    if any(w in tl for w in COURSE_NOISE):
+        return False
+    if any(w in title for w in WELFARE_OFFTOPIC):
+        return False
+    return any(w in title for w in WELFARE_RELEVANT)
+
+
+# ============ 全局硬剔除（用户明确立场，最高优先级）============
+# 2026-08-17 用户拍板："游戏和课程都不要给我了"（含此前"不要把游戏设计"）。
+# 对所有信源、所有栏目生效——无论福利/认知/热榜，命中即沉底不出报告。
+# 课程类（纯学习/培训）——用户明确"课程不要"：直接沉底。
+# 游戏类——娱乐向游戏（游戏设计/手游/小游戏/游戏折扣…）沉底，但游戏板块/游戏股/游戏行业等
+#           投资信号保留（对他赚钱目标有用）。实现：娱乐游戏词命中 且 不含投资保留词 才沉底。
+# 刻意不含 training(ML训练)/class/tutorial，避免误杀 AI 训练、分类、教程类真实信号。
+_COURSE_DROP_TERMS = (
+    "课程", "网课", "微课", "听课", "补习", "培训班", "学堂", "公开课",
+    "course", "courses", "coursework", "udemy", "coursera",
+    "bootcamp", "masterclass",
+)
+_GAME_ENTERTAIN_TERMS = (
+    "游戏设计", "游戏开发", "游戏引擎", "小游戏", "游戏折扣", "游戏攻略",
+    "游戏推荐", "游戏教程", "游戏周边", "网游", "单机游戏", "主机游戏",
+    "掌机", "游戏本", "做游戏", "玩游戏", "手游", "游戏app", "游戏下载",
+    # 2026-09-27 第五轮 TDD（#1761 事故）：Epic 喜加N 免费领取漏闸——
+    # 「游戏免费领取」不匹配任何既有复合词；「喜加」是免费游戏线报通用黑话
+    "喜加", "游戏免费", "免费游戏",
+    "game", "games", "gaming",
+)
+_GAME_SECTOR_KEEP = (
+    "游戏板块", "游戏股", "游戏行业", "游戏产业", "游戏概念", "游戏ETF",
+    "游戏公司", "游戏业务", "游戏出海", "手游板块", "手游股", "手游行业",
+    "游戏指数", "游戏基金",
+)
+
+# ============ 生活/情感/消费噪声（2026-09-10 身份门槛，铁律级）============
+# 背景：用户质问"这内容符合我的身份吗"——查库确认 94.6% 话题客观分恒为 2.8、
+# 排序被 novelty 单轴接管，导致 linux.do 生活水帖（脱衣舞秀/洗面奶/换手机）挤满席位。
+# 判定原则（用户身份：微电子在读 + 认知跃迁/一人公司）：这类内容**没有可迁移的信息增量**——
+# 既不是技术理解，也不是产业判断，也不是福利路径。它们不是"认知坐标"，是噪音。
+# 因此在两层生效：① score.py 对命中的话题折价（获取成本再高也不等于有价值）；
+# ② digest.py 四席硬拒。注意刻意**不含** AI/技术语境的词（如"焦虑"仅在生活叙事中出现时才可能命中，
+# 但它本就是情绪信号，对本用户无信息增量）。
+LIFE_NOISE_RE = re.compile(
+    r"脱衣舞|夜生活|酒吧|蹦迪|恋爱|相亲|前任|分手|婆媳|婆家|婚宴|婚礼|结婚|"
+    r"洗面奶|爽肤水|护肤|彩妆|口红|穿搭|减肥|脱发|失眠|助眠|祛痘|"
+    r"外卖|奶茶|探店|菜谱|做饭|"
+    r"换哪款|推荐换|坚持不住了|手机壳|充电宝|耳机推荐|"
+    r"吃鸡|缩毒圈|抽卡|赛季皮肤|上分|开黑|"
+    r"教师节|收礼|家长群|班里|同桌|"
+    r"感慨|吐槽|迷茫|心情|好恐怖|好可怕|"
+    r"脱单|择偶|房贷|搬家|养猫|养狗|"
+    r"争议事件|网友戏称",
+)
+
+
+def is_life_noise(text: str | None) -> bool:
+    """生活/情感/消费噪声判定（共享给 score 折价与 digest 席位硬拒）。"""
+    if not text:
+        return False
+    return bool(LIFE_NOISE_RE.search(text))
+
+
+def _hard_drop(title: str | None) -> bool:
+    t = (title or "").lower()
+    if any(w in t for w in _COURSE_DROP_TERMS):
+        return True
+    if any(w in t for w in _GAME_ENTERTAIN_TERMS):
+        if any(k in t for k in _GAME_SECTOR_KEEP):
+            return False
+        return True
+    return False
+
+
+# ============ 已知基线命中（纯函数，依赖调用方传入的 known 列表）============
+def _known_hits(title: str, known: list[tuple]) -> list[str]:
+    """返回标题命中的已知概念列表（去重保序）。"""
+    if not title or not known:
+        return []
+    tl = title.lower()
+    hits = []
+    for alias, concept in known:
+        if alias and alias in tl and concept not in hits:
+            hits.append(concept)
+    return hits
+
+
+# ============ 护栏插件框架 ============
+@dataclass
+class ItemCtx:
+    """单条 raw 在提纯管线中的可变上下文。护栏原地修改它。"""
+    title: str
+    sname: str
+    cat_id: int | None
+    is_new: bool
+    is_welfare: bool = False
+    is_known: bool = False
+    known_concepts: list = field(default_factory=list)
+    forum_low: bool = False        # 由 purify 在 run_guards 之后按 is_welfare/likes/posts 计算
+    drop: bool = False
+    drop_reason: str = ""
+
+
+# Guard：输入 (ctx, known)，原地修改 ctx（设 drop / 填分类字段）。返回 None。
+Guard = Callable[[ItemCtx, list], None]
+
+
+def guard_hard_drop(ctx: ItemCtx, known: list) -> None:
+    """全局硬剔除：游戏/课程（用户 2026-08-17 立场）。命中即 drop，短路后续护栏。"""
+    if _hard_drop(ctx.title):
+        ctx.drop = True
+        ctx.drop_reason = "hard_drop:game/course"
+
+
+def guard_welfare(ctx: ItemCtx, known: list) -> None:
+    """福利型信息差准入闸门：填 ctx.is_welfare。"""
+    ctx.is_welfare = _welfare_eligible(ctx.sname, ctx.title, ctx.cat_id)
+
+
+def guard_known(ctx: ItemCtx, known: list) -> None:
+    """「勇谚已知」基线命中：填 ctx.is_known / ctx.known_concepts。"""
+    ctx.known_concepts = _known_hits(ctx.title, known)
+    ctx.is_known = bool(ctx.known_concepts)
+
+
+# 护栏链（插件式）：新增策略只需 append 到这里。命中 drop 的护栏会短路后续。
+GUARD_CHAIN: list[Guard] = [guard_hard_drop, guard_welfare, guard_known]
+
+
+def run_guards(ctx: ItemCtx, known: list) -> None:
+    """按 GUARD_CHAIN 顺序跑全部护栏；一旦某护栏 drop 则短路。"""
+    for g in GUARD_CHAIN:
+        g(ctx, known)
+        if ctx.drop:
+            break
+
+
+if __name__ == "__main__":
+    # 自检：几个典型输入验证护栏行为。
+    known = [("trae", "Trae"), ("cursor", "Cursor")]
+    samples = [
+        ("Trae 又更新了你知道吗", "少数派", None, False),
+        ("免费 Python 课程 udemy 限免", "TG·免费Udemy", None, False),
+        ("游戏设计小游戏开发教程", "某游戏源", None, False),
+        ("游戏板块游戏股今日大涨", "雪球", None, False),
+        ("Linux.do 新增免费自托管服务", "Linux.do 社区", 36, False),
+        # 2026-09-06 福利类型粗判回归（用户怒点）
+        ("沙溢胡可送两儿子去英国读书", "今日热榜聚合", None, False),
+        ("无需送检500元买到检测报告", "微博热搜", None, False),
+        ("鹿晗给汪苏泷送花篮了", "微博热搜", None, False),
+        ("DeepSeek新用户500万免费Token（无需绑卡）", "TG·AI快讯", None, False),
+        ("AndroMeld 互通方案 [送码]", "Linux.do 开发调优", 4, False),
+    ]
+    for title, sname, cat, is_new in samples:
+        ctx = ItemCtx(title=title, sname=sname, cat_id=cat, is_new=is_new)
+        run_guards(ctx, known)
+        print(f"drop={ctx.drop!s:5} welfare={ctx.is_welfare!s:5} known={ctx.is_known!s:5} "
+              f"wt_cand={_welfare_type_candidate(title)!s:5} | {title}")

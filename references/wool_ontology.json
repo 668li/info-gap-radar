@@ -1,0 +1,43 @@
+{
+  "_version": "v1",
+  "_created": "2026-09-25",
+  "_description": "羊毛本体（假设前沿 frontier.py 的组合原子）：厂商 × 福利类型 × 限定词 叉积自主生成搜索假设。数据与代码分离（宪法 §〇.2）。增删这里的原子即可改变搜索空间，无需改代码。口径对齐 README §一：只收可领取的 AI 羊毛，工具/课程硬拒。",
+  "vendors_zh": [
+    "智谱 GLM", "通义千问", "阿里云", "腾讯云", "百度智能云", "华为云",
+    "火山引擎", "豆包", "DeepSeek", "Kimi", "月之暗面", "MiniMax", "海螺AI",
+    "硅基流动", "讯飞星火", "商汤", "零一万物", "阶跃星辰", "百川智能",
+    "360智脑", "扣子 Coze", "文心一言", "腾讯混元", "腾讯元宝", "天工AI",
+    "秘塔AI", "魔搭 ModelScope", "阿里云百炼", "昇腾", "无问芯穹", "潞晨云",
+    "仙宫云", "AutoDL"
+  ],
+  "vendors_en": [
+    "OpenAI", "Anthropic Claude", "Google Gemini", "GitHub Copilot", "Cursor",
+    "Windsurf", "Mistral", "Groq", "xAI Grok", "Perplexity", "Cohere",
+    "Together AI", "Fireworks AI", "DeepInfra", "Cerebras", "Hugging Face",
+    "Modal", "Replicate", "RunPod", "Lambda Cloud", "Vast.ai",
+    "Google AI Studio", "Azure OpenAI", "AWS Activate", "Oracle Cloud",
+    "Cloudflare Workers AI", "Notion AI", "Replit", "v0", "JetBrains AI",
+    "Poe", "Google Colab", "Kaggle"
+  ],
+  "types_zh": [
+    "免费额度", "免费token", "新用户福利", "限时活动", "内测名额", "公测资格",
+    "学生优惠", "教育优惠", "代金券", "优惠券", "云GPU额度", "API免费层",
+    "会员赠送", "竞赛奖金", "算力补贴", "注册送"
+  ],
+  "types_en": [
+    "free credits", "free tier", "free trial", "student offer",
+    "education discount", "giveaway", "promo code", "free API access",
+    "GPU credits", "startup credits", "hackathon prize"
+  ],
+  "qualifiers_zh": ["学生", "新用户", "限时", "2026", "白嫖", "线报"],
+  "qualifiers_en": ["student", "free", "2026", "limited time", "reddit", "github"],
+  "meta_queries_zh": [
+    "AI 羊毛 线报 聚合站", "白嫖 AI 额度 网站推荐", "免费算力 领取 聚合 GitHub",
+    "羊毛线报 TG 频道 推荐 AI", "AI 免费额度 日历 监控"
+  ],
+  "meta_queries_en": [
+    "awesome free llm api github", "free AI credits tracker website",
+    "LLM free tier list 2026 github", "AI freebies aggregator site",
+    "reddit free AI credits megathread"
+  ]
+}

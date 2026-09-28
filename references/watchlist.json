@@ -1,0 +1,41 @@
+{
+  "_version": "v1",
+  "_created": "2026-09-25",
+  "_description": "盯梢清单（错漏→盯梢循环的载体）。制度：每次『为什么没抓到 X』必须两步——ingest X + 把 X 的源头加进本文件（盯梢页/搜索词/私域线报），由 scan 自动消费，变更写 t_audit_log。page-watch 页的 mode=browser 表示 JS 渲染页走浏览器通道。",
+  "watch_pages": [
+    {"name": "阿里云云工开物高校计划", "url": "https://university.aliyun.com", "mode": "http", "note": "300元学生算力券，2026-09-25 漏抓事故的源头补建"},
+    {"name": "DeepSeek API 更新日志", "url": "https://platform.deepseek.com/api-docs/changes", "mode": "http"},
+    {"name": "智谱 open.bigmodel.cn", "url": "https://open.bigmodel.cn", "mode": "http", "note": "GLM/ZCode 活动、周末 token 分发类信息的官方出口"},
+    {"name": "MiniMax 开放平台", "url": "https://platform.minimaxi.com", "mode": "http"},
+    {"name": "硅基流动官网", "url": "https://www.siliconflow.cn", "mode": "http"},
+    {"name": "火山引擎活动中心", "url": "https://activity.volcengine.com", "mode": "http"},
+    {"name": "Cloudflare Whats New", "url": "https://developers.cloudflare.com/whatsnew/", "mode": "http"},
+    {"name": "牛客竞赛", "url": "https://ac.nowcoder.com/acm/home", "mode": "http"},
+    {"name": "阿里云最新活动", "url": "https://www.aliyun.com/activity", "mode": "http"},
+    {"name": "天池大赛列表", "url": "https://tianchi.aliyun.com/competition/activeList", "mode": "browser"},
+    {"name": "吾爱破解首页", "url": "https://www.52pojie.cn/index.php", "mode": "http", "note": "2026-09-25 接入：无 AI 版块、大头为逆向破解（口径外），只做盯梢报警——页面变化时 agent 人工核查 AI 相关帖（如 Claude Code 工具）再 ingest，不全站爬取（429 反爬+口径冲突）"},
+    {"name": "吾爱破解精品软件区", "url": "https://www.52pojie.cn/forum-16-1.html", "mode": "http", "note": "同上：盯梢+人工核查，AI 相关帖定向 ingest"},
+    {"name": "DataFountain 竞赛", "url": "https://www.datafountain.cn/competitions", "mode": "browser"},
+    {"name": "赛氪竞赛平台", "url": "https://www.saike.com/", "mode": "browser"},
+    {"name": "阿里云免费试用中心", "url": "https://free.aliyun.com", "mode": "http", "note": "P2 优惠券监控：160+云产品试用/代金券入口，新品上线即页面变化"},
+    {"name": "华为云免费体验中心", "url": "https://activity.huaweicloud.com/free_test/index.html", "mode": "http", "note": "P2 优惠券监控：CodeArts 系列等免费领取"},
+    {"name": "腾讯云免费体验馆", "url": "https://cloud.tencent.com/act/free", "mode": "http", "note": "P2 优惠券监控：60+云产品试用，续费折扣活动入口"},
+    {"name": "百度智能云免费领", "url": "https://cloud.baidu.com/campaign/freebie/index.html", "mode": "http", "note": "P2 优惠券监控：免费算力/产品体验领取页"}
+  ],
+  "search_playbook": {
+    "_description": "每日搜索员的固定搜索词手册（prospect.plan 任务之外按类目执行），替代 agent 每日自由发挥",
+    "厂商活动": ["智谱 GLM 活动 token", "阿里云 免费算力 活动", "火山引擎 豆包 额度 活动", "DeepSeek 免费 优惠", "Kimi 月之暗面 活动 赠送", "ZCode 周末 token 分发"],
+    "学生补贴": ["阿里云 云工开物 学生 300元", "高校 学生 AI 算力 补贴 2026", "学生认证 AI 工具 免费 新活动"],
+    "竞赛报名": ["AI 大赛 报名 2026 奖金", "人工智能 竞赛 限时 报名", "大模型 比赛 开源 赛道"],
+    "限免白嫖": ["AI 工具 限免 今天", "白嫖 AI 额度 新出", "免费 token 限时 领取"],
+    "信用卡AI权益": ["AI 信用卡 算力 权益 新卡"],
+    "GitHub调研": ["github awesome free llm api 新仓库", "github free tokens credits 仓库 2026", "awesome-free-* 类清单仓库 commits"],
+    "论坛定向": ["site:52pojie.cn AI 限免 OR 活动", "site:nodeseek.com 额度 OR 白嫖", "site:v2ex.com free OR deals AI"],
+    "英语线报": ["reddit free AI credits limited", "free LLM api tier new", "AI tool giveaway limited time"]
+  },
+  "private_channels": {
+    "_description": "私域线报清单（爬虫结构盲区，手机随手 radar.py ingest --channel user_reported 投喂）",
+    "_rule": "宪法 §〇.5 红线：items 永不写入个人身份信息（真实群名/群号/成员/二维码），只收匿名化后的频道主题描述；本文件随仓公开",
+    "items": []
+  }
+}

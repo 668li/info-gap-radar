@@ -1,0 +1,271 @@
+"""
+tests/test_constitution_gates.py — 宪法 §〇.3 反幻觉三闸回归（2026-09-25）
+
+覆盖：
+  - doctor 产出质量（从未产榜 HINT / 24h 断供 CRIT / 连续 3 产榜日 alive=0 空转 CRIT / 正常 OK）
+  - doctor 反馈闭环（30 天 0 反馈 0 act = 断链 WARN；有反馈 = OK）
+  - value_est 估值锚（references/value_anchor.json 唯一落点加载 + anchor_info + 折算数学）
+  - digest 出处闸（无出处 A 层排序估值置零）与榜单渲染（估¥ 前缀/--did 短码/反馈模板/无出处汇总）
+
+零依赖：仅标准库 unittest；DB 用临时库，绝不碰 radar_live.db；不发起真实网络请求。
+"""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from db import init_db, get_connection, PROFILE_DEFAULT  # noqa: E402
+import doctor  # noqa: E402
+import value_est  # noqa: E402
+import digest  # noqa: E402
+
+
+def _utc_iso(dt: datetime) -> str:
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _levels(checks):
+    return {c["name"]: c["level"] for c in checks}
+
+
+class _TempDbCase(unittest.TestCase):
+    def setUp(self):
+        self.path = tempfile.mktemp(suffix=".db")
+        init_db(self.path)
+        self.conn = get_connection(self.path)
+
+    def tearDown(self):
+        self.conn.close()
+        if os.path.exists(self.path):
+            os.remove(self.path)
+
+
+class DoctorOutputQuality(_TempDbCase):
+    def _ledger(self, created: datetime, alive: int):
+        self.conn.execute(
+            "INSERT INTO t_audit_log (profile_id, actor, action, target_type, target_id, detail, created_at)"
+            " VALUES (?, 'system', 'digest_ledger', 'report', 'r', ?, ?)",
+            (PROFILE_DEFAULT, json.dumps({"alive": alive, "shown": alive}), _utc_iso(created)),
+        )
+        self.conn.commit()
+
+    def _backfill(self, entries):
+        """按时间正序插入（id 随时间递增，倒序查询时 rows[0]=最新一条）。"""
+        for created, alive in sorted(entries):
+            self._ledger(created, alive)
+
+    def test_no_ledger_hint(self):
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        self.assertEqual(_levels(checks)["产出质量"], doctor.HINT)
+
+    def test_fresh_ledger_ok(self):
+        self._ledger(datetime.now(timezone.utc) - timedelta(hours=2), alive=5)
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        self.assertEqual(_levels(checks)["产出质量"], doctor.OK)
+
+    def test_stale_ledger_crit(self):
+        self._ledger(datetime.now(timezone.utc) - timedelta(hours=30), alive=5)
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        self.assertEqual(_levels(checks)["产出质量"], doctor.CRIT)
+
+    def test_three_blank_days_crit(self):
+        now = datetime.now(timezone.utc)
+        self._backfill([(now - timedelta(days=i, hours=1), 0) for i in range(3)])
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        self.assertEqual(_levels(checks)["产出质量"], doctor.CRIT)
+
+    def test_blank_then_alive_ok(self):
+        now = datetime.now(timezone.utc)
+        self._backfill([
+            (now - timedelta(hours=2), 4),
+            (now - timedelta(days=1, hours=1), 0),
+            (now - timedelta(days=2, hours=1), 0),
+        ])
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        self.assertEqual(_levels(checks)["产出质量"], doctor.OK)
+
+
+class DoctorFeedbackLoop(_TempDbCase):
+    def _mk_topic(self, tid: int = 1):
+        self.conn.execute(
+            "INSERT INTO t_topic (id, profile_id, title, created_at) VALUES (?,?,?,?)",
+            (tid, PROFILE_DEFAULT, "topic", _utc_iso(datetime.now(timezone.utc))),
+        )
+        self.conn.commit()
+
+    def test_no_feedback_no_act_warn(self):
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        self.assertEqual(_levels(checks)["反馈闭环"], doctor.WARN)
+
+    def test_recent_feedback_ok(self):
+        self._mk_topic()
+        now = datetime.now(timezone.utc)
+        self.conn.execute(
+            "INSERT INTO t_feedback (profile_id, topic_id, feedback, recorded_at, created_at)"
+            " VALUES (?,?, 'useful', ?, ?)",
+            (PROFILE_DEFAULT, 1, _utc_iso(now), _utc_iso(now)),
+        )
+        self.conn.commit()
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        self.assertEqual(_levels(checks)["反馈闭环"], doctor.OK)
+
+    def test_act_counts_as_loop_alive(self):
+        self._mk_topic()
+        now = datetime.now(timezone.utc)
+        self.conn.execute(
+            "INSERT INTO t_interaction (profile_id, topic_id, event_type, created_at)"
+            " VALUES (?,?, 'act', ?)",
+            (PROFILE_DEFAULT, 1, _utc_iso(now - timedelta(days=10))),
+        )
+        self.conn.commit()
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        self.assertNotEqual(_levels(checks)["反馈闭环"], doctor.WARN)
+
+
+class ValueAnchor(unittest.TestCase):
+    def test_anchor_loaded_from_references(self):
+        price, as_of = value_est.anchor_info()
+        self.assertIsInstance(price, float)
+        self.assertGreater(price, 0)
+        self.assertTrue(as_of, "锚文件必须带校准日期")
+
+    def test_token_math_derives_from_anchor(self):
+        price, _ = value_est.anchor_info()
+        self.assertAlmostEqual(
+            value_est.estimate_value_cny("送 500万 tokens 免费额度"),
+            price * 5.0, delta=max(price * 5.0 * 0.01, 0.01))
+        self.assertAlmostEqual(
+            value_est.estimate_value_cny("免费领 1亿 tokens"),
+            price * 100.0, delta=max(price * 100.0 * 0.01, 0.01))
+
+    def test_prize_pool_not_valued(self):
+        # 奖池是彩票期望值不是能薅到的钱——不标假 ¥（2026-09-25 用户纠错）
+        self.assertIsNone(value_est.estimate_value_cny(
+            "GOAI世界人工智能开源大赛：500万奖金池+全场大奖100万元"))
+
+    def test_anchor_file_is_single_source(self):
+        data = json.loads((ROOT / "references" / "value_anchor.json").read_text(encoding="utf-8"))
+        self.assertIn("price_per_1m_cny", data)
+        self.assertIn("as_of", data)
+
+
+class LedgerProvenanceGate(unittest.TestCase):
+    def _t(self, **kw):
+        t = {"id": 1, "title": "x", "title_zh": None, "_tier": "A", "_mark": "✅",
+             "_is_new": False, "est_value_cny": 300.0, "comprehensive_score": 1.0,
+             "welfare_expiry": None, "welfare_howto": None, "platform_command": None,
+             "ai_vendor_welfare_type": "免费额度", "welfare_status": None,
+             "origin_domain": None, "reference_url": None}
+        t.update(kw)
+        return t
+
+    def test_unsourced_a_value_zeroed_in_sort(self):
+        self.assertEqual(digest._ledger_sort_key(self._t())[0], 0)
+        self.assertEqual(
+            digest._ledger_sort_key(self._t(_has_provenance=True))[0], -300.0)
+
+    def test_render_estimate_prefix_and_did_shortcode(self):
+        t = self._t(_has_provenance=True, reference_url="https://x.example/a")
+        lines = digest._render_ledger("2026-09-25", [t], [t], [], 0, 0, {}, {}, 0, 0, 0)
+        text = "\n".join(lines)
+        self.assertIn("估¥300", text)
+        self.assertNotIn("] — ¥300", text)
+        self.assertIn("digest --did 1", text)
+        self.assertIn("反馈模板", text)
+        self.assertIn("value_anchor.json", text)
+
+    def test_render_unsourced_summary(self):
+        lines = digest._render_ledger("2026-09-25", [], [], [], 0, 0, {}, {}, 0, 0, 7)
+        self.assertIn("7 条 A 层无出处", "\n".join(lines))
+
+
+class WoolPurityAIGate(unittest.TestCase):
+    """2026-09-25 用户口径锁定：英文羊毛要能进（词表根治）+ 工具/课程要挡住。
+
+    背景：entity/digest 词表原为纯中文，TG 线报英文羊毛 raw 抓到但 100% 静默丢弃；
+    修复后涌入口打开，同日用户定口径"这些工具和课程，我不满意……一定过滤"——
+    非AI工具限免与课程硬拒，AI 羊毛放行。
+    """
+
+    def test_entity_signal_recognizes_english(self):
+        import entity
+        self.assertTrue(entity._has_signal_word("AOMEI Backupper Pro [FREE for a limited time]"))
+        self.assertTrue(entity._has_signal_word("Free Course: ChatGPT Guide"))
+        self.assertFalse(entity._has_signal_word("Suspecting court of using AI, man injected prompts"))
+
+    def test_gate_rejects_course_even_ai(self):
+        import digest as dg
+        r = dg._gate_reject({"title": "Free Course: ChatGPT for Product Management Udemy", "summary": ""})
+        self.assertIsNotNone(r)
+        self.assertIn("课程", r)
+
+    def test_gate_rejects_non_ai_tool_giveaway(self):
+        import digest as dg
+        r = dg._gate_reject({"title": "AOMEI Backupper Pro 7.3.0 [FREE for a limited time]", "summary": ""})
+        self.assertIsNotNone(r)
+        self.assertIn("非AI工具", r)
+
+    def test_gate_passes_ai_giveaway(self):
+        import digest as dg
+        self.assertIsNone(dg._gate_reject(
+            {"title": "Kling AI Pro 1-Year Subscription FREE Giveaway", "summary": ""}))
+        self.assertIsNone(dg._gate_reject(
+            {"title": "Free API credits for DeepSeek V4 (limited time)", "summary": ""}))
+
+    def test_ai_signal_word_boundaries(self):
+        import guards
+        self.assertTrue(guards.is_ai_signal("Kling AI Pro free"))
+        self.assertTrue(guards.is_ai_signal("送 DeepSeek API 额度"))
+        # 词边界：email/maintain 里的 "ai" 不算 AI 信号
+        self.assertFalse(guards.is_ai_signal("Backup your email for free, maintain 3 copies"))
+
+
+class ChannelCoverageAudit(_TempDbCase):
+    """2026-09-25 事故根治回归：REDDIT_JSON 通道躺半年 0 源没人看见——有引擎没车必须现形。"""
+
+    def test_zero_source_channel_flagged(self):
+        import sqlite3 as _sq
+        # 空库：所有已知通道都 0 源 → 必须报 HINT（REDDIT_JSON 等在豁免单里不报）
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        cov = next(c for c in checks if c["name"] == "通道覆盖")
+        self.assertEqual(cov["level"], doctor.HINT)
+        self.assertIn("GH_SEARCH", cov["msg"])
+
+    def test_all_channels_covered_ok(self):
+        for ch in doctor._KNOWN_CHANNELS - doctor._CHANNEL_ZERO_OK.keys():
+            self.conn.execute(
+                "INSERT INTO t_source (profile_id, name, biz_url, source_type) VALUES ('default', ?, ?, ?)",
+                (ch, f"https://x.example/{ch}", ch))
+        self.conn.commit()
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        cov = next(c for c in checks if c["name"] == "通道覆盖")
+        self.assertEqual(cov["level"], doctor.OK)
+
+
+class GithubSearchAdapter(unittest.TestCase):
+    def test_parse_github_search(self):
+        import fetcher, json as _json
+        payload = _json.dumps({"items": [
+            {"full_name": "a/free-llm", "description": "free api list", "html_url": "https://github.com/a/free-llm",
+             "pushed_at": "2026-09-25T10:00:00Z", "stargazers_count": 42},
+            {"full_name": "", "description": "no name"},
+        ]})
+        items = fetcher.parse_github_search(payload, "https://api.github.com/search/repositories?q=x")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["url"], "https://github.com/a/free-llm")
+        self.assertIn("a/free-llm", items[0]["title"])
+        self.assertIn("⭐42", items[0]["summary"])
+
+    def test_parse_github_search_bad_payload(self):
+        import fetcher
+        self.assertEqual(fetcher.parse_github_search("not json", "u"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

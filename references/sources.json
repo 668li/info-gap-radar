@@ -1,0 +1,1745 @@
+{
+  "_version": "v8.6",
+  "_created": "2026-07-28",
+  "_description": "信息差雷达数据源配置文件。NewsNow adapter pattern — 机器可读的数据源配置，实现扫描自动化。每个source定义类型、URL、扫描频率、关键词过滤语法。v8.6新增launch_intercept分类（新品上线拦截——监控产品上线事件本身，上线7天内检查注册红利）。",
+  "sources": {
+    "ai_vendor_free_quota": {
+      "label": "AI厂商免费额度",
+      "frequency": "daily",
+      "time_zone": "Asia/Shanghai",
+      "priority": 10,
+      "entries": [
+        {
+          "name": "千问APP",
+          "url": "tongyi.aliyun.com/qianwen",
+          "type": "official_app",
+          "keywords": "+免费额度 +新用户 +Token",
+          "notes": "每日09:00扫描"
+        },
+        {
+          "name": "豆包APP",
+          "url": "doubao.com",
+          "type": "official_app",
+          "keywords": "+免费额度 +新用户 +Token",
+          "notes": "每日09:00扫描"
+        },
+        {
+          "name": "文心一言",
+          "url": "yiyan.baidu.com",
+          "type": "official_site",
+          "keywords": "+免费额度 +API +Token",
+          "notes": "每日09:00扫描"
+        },
+        {
+          "name": "Kimi",
+          "url": "kimi.moonshot.cn",
+          "type": "official_site",
+          "keywords": "+免费额度 +新用户 +Token",
+          "notes": "每日09:00扫描"
+        },
+        {
+          "name": "智谱AI",
+          "url": "open.bigmodel.cn",
+          "type": "official_site",
+          "keywords": "+免费额度 +新用户 +Token",
+          "notes": "每日09:00扫描"
+        },
+        {
+          "name": "DeepSeek",
+          "url": "deepseek.com",
+          "type": "official_site",
+          "keywords": "+免费额度 +新用户 +Token",
+          "notes": "每日09:00扫描"
+        },
+        {
+          "name": "MiniMax",
+          "url": "platform.minimaxi.com",
+          "type": "official_site",
+          "keywords": "+免费额度 +新用户 +Token",
+          "notes": "个人实名认证送15元代金券"
+        },
+        {
+          "name": "百川智能",
+          "url": "platform.baichuan-ai.com",
+          "type": "official_site",
+          "keywords": "+免费额度 +新用户 +Token",
+          "notes": "新用户500万Token"
+        },
+        {
+          "name": "零一万物(Yi)",
+          "url": "platform.lingyiwanwu.com",
+          "type": "official_site",
+          "keywords": "+免费额度 +新用户",
+          "notes": "新用户¥10额度, Yi-Lightning免费"
+        },
+        {
+          "name": "讯飞星火",
+          "url": "xinghuo.xfyun.cn",
+          "type": "official_site",
+          "keywords": "+免费 +Spark +Token",
+          "notes": "Spark Lite永久免费, 新用户200-500万Token"
+        },
+        {
+          "name": "腾讯混元",
+          "url": "cloud.tencent.com/product/hunyuan",
+          "type": "official_site",
+          "keywords": "+免费 +Token +混元",
+          "notes": "混元Lite永久免费, 通用资源包100万Token(1年)"
+        },
+        {
+          "name": "商汤日日新",
+          "url": "platform.sensenova.cn",
+          "type": "official_site",
+          "keywords": "+免费 +Token +日日新",
+          "notes": "注册赠1500次/5小时, 限时活动需关注"
+        },
+        {
+          "name": "百度千帆",
+          "url": "cloud.baidu.com/product/wenxinworkshop",
+          "type": "official_site",
+          "keywords": "+免费 +ERNIE +Token",
+          "notes": "ERNIE-Speed-8K永久免费QPS=50, ERNIE-3.5永久免费"
+        },
+        {
+          "name": "ModelScope魔搭",
+          "url": "modelscope.cn",
+          "type": "official_platform",
+          "keywords": "+免费 +调用 +模型",
+          "notes": "每天2000次免费调用"
+        },
+        {
+          "name": "美团LongCat",
+          "url": "longcat.group",
+          "type": "official_site",
+          "keywords": "+免费 +Token +龙猫",
+          "notes": "Chat/Thinking 500万Token/天, Flash-Lite 5亿Token/天, 每天自动刷新"
+        },
+        {
+          "name": "国家超算互联网",
+          "url": "scnet.cn",
+          "type": "official_platform",
+          "keywords": "+免费 +Token +算力",
+          "notes": "新用户1000万Token, 有效期1个月"
+        },
+        {
+          "name": "硅基流动",
+          "url": "cloud.siliconflow.cn",
+          "type": "aggregator",
+          "keywords": "+免费 +模型 +Token",
+          "notes": "9B以下永久免费, 学生认证送50元, 企业认证送500元"
+        },
+        {
+          "name": "千问办公",
+          "url": "tongyi.aliyun.com/qianwen/office",
+          "type": "official_site",
+          "keywords": "+免费 +积分 +新用户 +注册送",
+          "notes": "v8.5新增: 新用户注册赠2000积分(90天有效)+每日登录100积分, 积分可用于PPT/文档/网页等AI任务(1000积分/次). 可利用性: reusability=low, risk_control=4(阿里级风控), exploit_feasibility=2(负收益)"
+        }
+      ],
+      "_keyword_syntax": {
+        "+word": "必须包含该词（AND）",
+        "!word": "必须排除该词（NOT）",
+        "@word": "优先级提升（BOOST）",
+        "limit:N": "最多返回N条"
+      }
+    },
+    "launch_intercept": {
+      "label": "新品上线拦截（v8.6新增·发现者机制核心）",
+      "frequency": "daily",
+      "time_zone": "Asia/Shanghai",
+      "priority": 10,
+      "launch_window_days": 7,
+      "entries": [
+        {
+          "name": "App Store新品榜",
+          "url": "apps.apple.com/cn/charts/ipad/ai-apps",
+          "type": "app_store_new",
+          "keywords": "+AI 新上线",
+          "notes": "iOS AI应用新上线，前7天注册红利窗口。千问办公App 2026-07-27上线案例。"
+        },
+        {
+          "name": "华为应用市场",
+          "url": "appgallery.huawei.com",
+          "type": "app_store_new",
+          "keywords": "+AI 新上线",
+          "notes": "鸿蒙AI应用新品，国产AI首发渠道"
+        },
+        {
+          "name": "小米应用商店",
+          "url": "app.mi.com",
+          "type": "app_store_new",
+          "keywords": "+AI 新上线",
+          "notes": "安卓AI应用新上线"
+        },
+        {
+          "name": "OPPO软件商店",
+          "url": "store.oppo.com",
+          "type": "app_store_new",
+          "keywords": "+AI 新上线",
+          "notes": "安卓AI应用新上线"
+        },
+        {
+          "name": "vivo应用商店",
+          "url": "appstore.vivo.com.cn",
+          "type": "app_store_new",
+          "keywords": "+AI 新上线",
+          "notes": "安卓AI应用新上线"
+        },
+        {
+          "name": "应用宝",
+          "url": "sj.qq.com",
+          "type": "app_store_new",
+          "keywords": "+AI 新上线",
+          "notes": "腾讯系应用首发"
+        },
+        {
+          "name": "七麦数据新品榜",
+          "url": "qimai.cn",
+          "type": "app_intel",
+          "keywords": "+AI 新品 +上线",
+          "notes": "应用上新榜+厂商投放动态，免费榜/新品榜"
+        },
+        {
+          "name": "厂商官方公众号",
+          "url": "weixin.sogou.com/weixin",
+          "type": "official_social",
+          "keywords": "+AI +上线 +新品",
+          "notes": "官方公众号推送，发布即拦截新产品/新功能上线福利"
+        },
+        {
+          "name": "厂商官方微博",
+          "url": "weibo.com",
+          "type": "official_social",
+          "keywords": "+AI +上线 +新品",
+          "notes": "新品发布+福利活动首发"
+        },
+        {
+          "name": "厂商官方抖音",
+          "url": "douyin.com",
+          "type": "official_social",
+          "keywords": "+AI +上线 +新品",
+          "notes": "短视频形式发布新品+福利（千问办公通过抖音被用户发现）"
+        },
+        {
+          "name": "厂商官方B站",
+          "url": "bilibili.com",
+          "type": "official_social",
+          "keywords": "+AI +发布 +内测",
+          "notes": "开发者向AI产品常在此首发"
+        },
+        {
+          "name": "Product Hunt当日新品",
+          "url": "producthunt.com",
+          "type": "launch_platform",
+          "keywords": "+AI +launch",
+          "notes": "当日新品launch，前3天注册红利最大"
+        },
+        {
+          "name": "GitHub Trending",
+          "url": "github.com/trending",
+          "type": "open_source",
+          "keywords": "+AI +LLM +free",
+          "notes": "新开源项目早期release可能含免费额度/内测资格"
+        },
+        {
+          "name": "GitHub Releases RSS",
+          "url": "github.com",
+          "type": "open_source",
+          "keywords": "+release +v2 +launch",
+          "notes": "大版本更新常伴随新用户福利加码（K3发布→API免费500万Token）"
+        }
+      ]
+    },
+    "international_free_tier": {
+      "label": "国际LLM免费额度（v8.4新增）",
+      "frequency": "weekly_monday",
+      "time_zone": "Asia/Shanghai",
+      "priority": 8,
+      "entries": [
+        {
+          "name": "GitHub Models",
+          "url": "github.com/marketplace/models",
+          "type": "official_platform",
+          "keywords": "+free +model +API",
+          "notes": "国内可直连! 45+模型, GPT-4.1/GPT-5/Llama-4, 无需翻墙"
+        },
+        {
+          "name": "OpenRouter",
+          "url": "openrouter.ai",
+          "type": "aggregator",
+          "keywords": "+free +model +API",
+          "notes": "22个:free模型, 20RPM/50RPD, 需翻墙"
+        },
+        {
+          "name": "Google AI Studio",
+          "url": "aistudio.google.com",
+          "type": "official_site",
+          "keywords": "+free +Gemini +API",
+          "notes": "Gemini Flash 500RPD, 需翻墙"
+        },
+        {
+          "name": "NVIDIA NIM",
+          "url": "build.nvidia.com",
+          "type": "official_site",
+          "keywords": "+free +model +API",
+          "notes": "40RPM无每日上限, 100+模型, API Key有效期12个月, 需翻墙"
+        },
+        {
+          "name": "Groq",
+          "url": "console.groq.com",
+          "type": "official_site",
+          "keywords": "+free +Llama +API",
+          "notes": "LPU加速, Llama 8B 14400RPD, 需翻墙"
+        },
+        {
+          "name": "Cerebras",
+          "url": "cloud.cerebras.ai",
+          "type": "official_site",
+          "keywords": "+free +model +API",
+          "notes": "2600tok/s, 1M tokens/day, 需翻墙"
+        },
+        {
+          "name": "Cloudflare Workers AI",
+          "url": "developers.cloudflare.com/workers-ai",
+          "type": "official_site",
+          "keywords": "+free +model +API",
+          "notes": "10000 neurons/day, 50+模型, 需翻墙"
+        },
+        {
+          "name": "Mistral AI",
+          "url": "console.mistral.ai",
+          "type": "official_site",
+          "keywords": "+free +model +API",
+          "notes": "Experiment plan免费, 需翻墙"
+        },
+        {
+          "name": "Cohere",
+          "url": "cohere.com",
+          "type": "official_site",
+          "keywords": "+free +model +API",
+          "notes": "Trial Key, 1000 req/month, 需翻墙"
+        },
+        {
+          "name": "HuggingFace",
+          "url": "huggingface.co/docs/inference-providers",
+          "type": "aggregator",
+          "keywords": "+free +model +inference",
+          "notes": "$0.10/month credits, 需翻墙"
+        },
+        {
+          "name": "SambaNova",
+          "url": "cloud.sambanova.ai/apis",
+          "type": "official_site",
+          "keywords": "+free +model +API",
+          "notes": "20RPM/20RPD, DeepSeek-V3.2/Llama-3.3-70B, 需翻墙"
+        },
+        {
+          "name": "Together AI",
+          "url": "together.ai",
+          "type": "official_site",
+          "keywords": "+free +credits +model",
+          "notes": "新用户$5额度, 200+开源模型, 需翻墙"
+        },
+        {
+          "name": "Vercel AI Gateway",
+          "url": "vercel.com/docs/ai-gateway",
+          "type": "official_site",
+          "keywords": "+free +model +API",
+          "notes": "$5/month免费, 需翻墙"
+        },
+        {
+          "name": "LLM7.io",
+          "url": "llm7.io",
+          "type": "aggregator",
+          "keywords": "+free +model +API",
+          "notes": "零门槛无需注册, 30+模型, 30RPM, 需翻墙"
+        },
+        {
+          "name": "OVHcloud AI",
+          "url": "ovhcloud.com/en/public-cloud/ai-endpoints",
+          "type": "official_site",
+          "keywords": "+free +model +API",
+          "notes": "唯一无需注册的免费API, 2RPM/IP, 需翻墙"
+        },
+        {
+          "name": "Kilo Gateway",
+          "url": "kilo.ai/docs/gateway",
+          "type": "aggregator",
+          "keywords": "+free +model +API",
+          "notes": "200 req/hour/IP, 免费模型无需账号, 需翻墙"
+        }
+      ],
+      "_notes": "国际免费LLM额度，除GitHub Models外均需翻墙。数据源：cheahjs/free-llm-api-resources(23.2K stars, 2026-07-25更新)"
+    },
+    "ai_vendor_crossover_welfare": {
+      "label": "AI厂商跨界福利（千问1元柠檬水等）",
+      "frequency": "daily",
+      "time_zone": "Asia/Shanghai",
+      "priority": 10,
+      "entries": [
+        {
+          "name": "千问瓜分30亿",
+          "url": "tongyi.aliyun.com/qianwen",
+          "type": "official_app",
+          "keywords": "+瓜分30亿 +柠檬水 +肯德基 +瑞幸 !已结束",
+          "time_window": "10:00-20:00"
+        },
+        {
+          "name": "豆包免单",
+          "url": "doubao.com",
+          "type": "official_app",
+          "keywords": "+免单 +联名 +福利 !已结束",
+          "time_window": "10:00-20:00"
+        },
+        {
+          "name": "什么值得买-千问",
+          "url": "smzdm.com/search?q=千问",
+          "type": "aggregator",
+          "keywords": "+千问 +羊毛 +优惠",
+          "time_window": "每日"
+        },
+        {
+          "name": "小红书-千问福利",
+          "url": "xiaohongshu.com/search?q=千问福利",
+          "type": "social",
+          "keywords": "+千问 +福利 +免单",
+          "time_window": "每日"
+        }
+      ]
+    },
+    "ai_beta_recruitment": {
+      "label": "AI内测/大额额度",
+      "frequency": "daily",
+      "time_zone": "Asia/Shanghai",
+      "priority": 9,
+      "entries": [
+        {
+          "name": "阶跃星辰 Step Plan",
+          "url": "stepfun.com",
+          "type": "official_site",
+          "keywords": "+Plan +免费 +注册 +送",
+          "notes": "需官网核实当前状态"
+        },
+        {
+          "name": "微信AI小程序",
+          "url": "developers.weixin.qq.com",
+          "type": "official_site",
+          "keywords": "+Token +免费 +成长计划",
+          "notes": "需官网核实当前状态"
+        },
+        {
+          "name": "火山引擎",
+          "url": "volcengine.com",
+          "type": "official_site",
+          "keywords": "+协作奖励 +Token +免费",
+          "notes": "需官网核实当前状态"
+        },
+        {
+          "name": "即刻AI内测情报",
+          "url": "jike.ai/topic/ai",
+          "type": "social_closed",
+          "keywords": "+内测 +邀请码 +AI +免费额度 @limit:20",
+          "notes": "封闭圈子，搜索收录受限"
+        },
+        {
+          "name": "V2EX分享创造",
+          "url": "v2ex.com/go/create",
+          "type": "community",
+          "keywords": "+AI +内测 +免费 +注册送 @limit:10",
+          "notes": "中文开发者新产品首发"
+        },
+        {
+          "name": "Product Hunt Launch",
+          "url": "producthunt.com",
+          "type": "aggregator",
+          "keywords": "+AI +free +beta +launch @limit:10",
+          "notes": "每日热榜，launch day限免"
+        }
+      ]
+    },
+    "ai_competition_domestic": {
+      "label": "国内AI竞赛平台",
+      "frequency": "daily",
+      "time_zone": "Asia/Shanghai",
+      "priority": 9,
+      "entries": [
+        {
+          "name": "DataFountain",
+          "url": "datafountain.cn",
+          "type": "official_platform",
+          "keywords": "+竞赛 +AI +报名中 @limit:20"
+        },
+        {
+          "name": "阿里天池",
+          "url": "tianchi.aliyun.com/competition",
+          "type": "official_platform",
+          "keywords": "+大赛 +AI +进行中 @limit:20"
+        },
+        {
+          "name": "飞桨AI Studio",
+          "url": "aistudio.baidu.com/competition",
+          "type": "official_platform",
+          "keywords": "+比赛 +AI +报名中 @limit:20"
+        },
+        {
+          "name": "和鲸社区",
+          "url": "heywhale.com/competition",
+          "type": "community",
+          "keywords": "+竞赛 +AI +进行中 @limit:20"
+        },
+        {
+          "name": "赛氪竞赛Pro",
+          "url": "jing.saikr.com",
+          "type": "aggregator",
+          "keywords": "+人工智能 +报名中 @limit:20"
+        },
+        {
+          "name": "蓝桥杯",
+          "url": "dasai.lanqiao.cn",
+          "type": "official_platform",
+          "keywords": "+报名 +AI +软件赛 +电子赛",
+          "notes": "含AI赛道(人工智能应用/智能体开发/数据分析), 每年10月报名"
+        },
+        {
+          "name": "全国大学生电子设计竞赛",
+          "url": "nuedc-training.com.cn",
+          "type": "academic",
+          "keywords": "+报名 +电子 +AI",
+          "notes": "偶数年省赛, 含嵌入式AI专题赛(英特尔杯)"
+        },
+        {
+          "name": "全国大学生数学建模竞赛",
+          "url": "mcm.edu.cn",
+          "type": "academic",
+          "keywords": "+报名 +数学建模",
+          "notes": "每年9月第二个周末, 7-8月报名"
+        },
+        {
+          "name": "牛客网竞赛",
+          "url": "nowcoder.com/activity/weekly/contest",
+          "type": "community",
+          "keywords": "+编程 +巅峰赛 +报名",
+          "notes": "每周二/周五晚8-9点, 奖品含名企offer"
+        },
+        {
+          "name": "iCAN大赛",
+          "url": "g-ican.com",
+          "type": "official_platform",
+          "keywords": "+报名 +AI +创新 +创业",
+          "notes": "国家级A类, 含快手AI未来创造者挑战赛"
+        },
+        {
+          "name": "CCF竞赛指数",
+          "url": "ceracu.org.cn",
+          "type": "academic",
+          "keywords": "+竞赛 +指数 +星级",
+          "notes": "31项权威竞赛清单, 2026版3月发布"
+        },
+        {
+          "name": "CAAI人工智能学会",
+          "url": "caai.cn",
+          "type": "academic",
+          "keywords": "+竞赛 +大赛 +人工智能",
+          "notes": "含人工智能+创新创业挑战赛, 吴文俊奖"
+        },
+        {
+          "name": "华为ICT大赛",
+          "url": "huawei.com/minisite/ict-competition",
+          "type": "enterprise",
+          "keywords": "+报名 +ICT +AI",
+          "notes": "含昇腾AI赛道, 22万+参赛者, 9月启动"
+        },
+        {
+          "name": "中兴捧月",
+          "url": "challenge.zte.com.cn",
+          "type": "enterprise",
+          "keywords": "+报名 +算法 +AI",
+          "notes": "含星匠师AI创新应用赛道, 面试直通卡"
+        },
+        {
+          "name": "百度之星",
+          "url": "star.baidu.com",
+          "type": "enterprise",
+          "keywords": "+报名 +程序设计",
+          "notes": "CCF两星级, 每年下半年"
+        },
+        {
+          "name": "天翼云杯",
+          "url": "ctyun.cn",
+          "type": "enterprise",
+          "keywords": "+报名 +云计算 +AI",
+          "notes": "含息壤杯AI大赛, 提供免费算力"
+        },
+        {
+          "name": "移动云梧桐杯",
+          "url": "ecloud.cn",
+          "type": "enterprise",
+          "keywords": "+报名 +大数据 +AI",
+          "notes": "CCF三星级, 年度赛事"
+        }
+      ]
+    },
+    "ai_competition_enterprise": {
+      "label": "央企云/行业学会AI赛事",
+      "frequency": "weekly_monday",
+      "time_zone": "Asia/Shanghai",
+      "priority": 8,
+      "entries": [
+        {
+          "name": "天翼云（中国电信）",
+          "url": "ctyun.cn",
+          "type": "enterprise",
+          "keywords": "+AI大赛 +竞赛 +人工智能"
+        },
+        {
+          "name": "移动云（中国移动）",
+          "url": "ecloud.cn",
+          "type": "enterprise",
+          "keywords": "+AI大赛 +竞赛"
+        },
+        {
+          "name": "联通云（中国联通）",
+          "url": "cucloud.cn",
+          "type": "enterprise",
+          "keywords": "+AI大赛 +创新大赛"
+        },
+        {
+          "name": "CCF中国计算机学会",
+          "url": "ccf.org.cn",
+          "type": "academic",
+          "keywords": "+BDCI +CESA +竞赛"
+        },
+        {
+          "name": "CAAI中国人工智能学会",
+          "url": "caii.ac.cn",
+          "type": "academic",
+          "keywords": "+竞赛 +大赛 +人工智能"
+        }
+      ]
+    },
+    "ai_competition_international": {
+      "label": "国际AI/编程竞赛平台（v8.4新增）",
+      "frequency": "weekly_monday",
+      "time_zone": "Asia/Shanghai",
+      "priority": 7,
+      "entries": [
+        {
+          "name": "Kaggle",
+          "url": "kaggle.com/competitions",
+          "type": "official_platform",
+          "keywords": "+competition +active +prize @limit:20",
+          "notes": "有API: kaggle competitions list, 全球最大数据科学竞赛"
+        },
+        {
+          "name": "Codeforces",
+          "url": "codeforces.com/contests",
+          "type": "community",
+          "keywords": "+contest +registered @limit:20",
+          "notes": "有API: contest.list, 每周多场算法竞赛"
+        },
+        {
+          "name": "Devpost",
+          "url": "devpost.com/hackathons",
+          "type": "aggregator",
+          "keywords": "+hackathon +open +AI @limit:20",
+          "notes": "有RSS, 全球最大hackathon平台"
+        },
+        {
+          "name": "MLH",
+          "url": "mlh.io/seasons",
+          "type": "community",
+          "keywords": "+hackathon +season +2026",
+          "notes": "有RSS, 北美高校黑客松联盟"
+        },
+        {
+          "name": "HackerRank",
+          "url": "hackerrank.com/contests",
+          "type": "community",
+          "keywords": "+contest +weekly",
+          "notes": "有API, 每周竞赛"
+        },
+        {
+          "name": "DrivenData",
+          "url": "drivendata.org/competitions",
+          "type": "official_platform",
+          "keywords": "+competition +active +AI",
+          "notes": "AI for Social Good, 有RSS"
+        },
+        {
+          "name": "AIcrowd",
+          "url": "aicrowd.com/challenges",
+          "type": "official_platform",
+          "keywords": "+challenge +active +AI",
+          "notes": "有API, CV/NLP/RL竞赛"
+        },
+        {
+          "name": "Signate",
+          "url": "signate.jp/competitions",
+          "type": "official_platform",
+          "keywords": "+competition +AI",
+          "notes": "日本最大AI竞赛平台, 有API"
+        }
+      ],
+      "_notes": "国际竞赛平台，Kaggle/Codeforces/HackerRank有官方API可自动化获取赛事列表"
+    },
+    "rsshub_pipeline": {
+      "label": "RSSHub实时管道（v8.4新增）",
+      "frequency": "daily",
+      "time_zone": "Asia/Shanghai",
+      "priority": 10,
+      "entries": [
+        {
+          "name": "GitHub Release",
+          "url": "rsshub.app/github/release/DIYgod/RSSHub",
+          "type": "rss",
+          "keywords": "+release +update",
+          "notes": "追踪RSSHub自身更新"
+        },
+        {
+          "name": "GitHub Trending",
+          "url": "rsshub.app/github/trending/daily/all",
+          "type": "rss",
+          "keywords": "+AI +tool +free",
+          "notes": "每日GitHub趋势项目"
+        },
+        {
+          "name": "HackerNews Best",
+          "url": "rsshub.app/hackernews/best",
+          "type": "rss",
+          "keywords": "+AI +tool +free",
+          "notes": "HN最佳帖子"
+        },
+        {
+          "name": "V2EX分享创造",
+          "url": "rsshub.app/v2ex/topics/create",
+          "type": "rss",
+          "keywords": "+AI +新 +免费",
+          "notes": "V2EX分享创造节点"
+        },
+        {
+          "name": "Product Hunt",
+          "url": "rsshub.app/producthunt/today",
+          "type": "rss",
+          "keywords": "+AI +free +launch",
+          "notes": "PH每日热榜"
+        },
+        {
+          "name": "少数派",
+          "url": "rsshub.app/sspai/matrix",
+          "type": "rss",
+          "keywords": "+AI +工具 +免费",
+          "notes": "少数派Matrix文章"
+        },
+        {
+          "name": "即刻AI探索站",
+          "url": "rsshub.app/jike/topic/63579abb6724cc583b9bba9a",
+          "type": "rss",
+          "keywords": "+AI +工具 +内测",
+          "notes": "即刻AI探索站话题"
+        },
+        {
+          "name": "B站-老麦的工具库",
+          "url": "rsshub.app/bilibili/user/video/3546639495949898",
+          "type": "rss",
+          "keywords": "+AI +工具 +测试",
+          "notes": "第一手AI工具测试, 确认UID后填入"
+        },
+        {
+          "name": "微博热搜",
+          "url": "rsshub.app/weibo/search/hot/AI工具",
+          "type": "rss",
+          "keywords": "+AI +工具 +免费",
+          "notes": "微博AI工具热搜"
+        },
+        {
+          "name": "free-for.dev commits",
+          "url": "rsshub.app/github/commits/ripienaar/free-for-dev",
+          "type": "rss",
+          "keywords": "+free +tier +new",
+          "notes": "追踪free-for.dev新增免费服务"
+        }
+      ],
+      "_notes": "RSSHub实时管道(v8.4核心)。使用公共实例rsshub.app或自建。RSSHub(DIYgod, 32.2K stars, 5000+路由)是skill实时化的关键基础设施。B站/微博/知乎支持稳定, 小红书不稳定。"
+    },
+    "chinese_ai_community": {
+      "label": "中文AI社区源（v8.4新增）",
+      "frequency": "weekly_monday",
+      "time_zone": "Asia/Shanghai",
+      "priority": 7,
+      "entries": [
+        {
+          "name": "Telegram-AI情报局",
+          "url": "t.me/s/aiintelligence",
+          "type": "telegram",
+          "keywords": "+AI +大模型 +工具",
+          "notes": "t.me/s/预览页可抓取, 需确认频道名"
+        },
+        {
+          "name": "Telegram-自动化工具箱",
+          "url": "t.me/s/aitoolbox",
+          "type": "telegram",
+          "keywords": "+AI +工具 +自动化",
+          "notes": "t.me/s/预览页可抓取"
+        },
+        {
+          "name": "AI破局俱乐部(知识星球)",
+          "url": "wx.zsxq.com/group/15552545485212",
+          "type": "paid_community",
+          "keywords": "+AI +创业 +变现",
+          "notes": "52600+会员, ¥1799/年, 无API, 仅能抓公开预览帖"
+        },
+        {
+          "name": "CVer计算机视觉(知识星球)",
+          "url": "wx.zsxq.com/group/142181451122",
+          "type": "paid_community",
+          "keywords": "+CV +论文 +深度学习",
+          "notes": "11422会员, ¥269/年, 无API"
+        },
+        {
+          "name": "新榜AI公众号榜",
+          "url": "newrank.cn",
+          "type": "aggregator",
+          "keywords": "+AI +公众号 +排行",
+          "notes": "聚合机器之心/量子位/新智元等TOP50 AI公众号"
+        },
+        {
+          "name": "AIGCRank",
+          "url": "aigcrank.cn/top",
+          "type": "aggregator",
+          "keywords": "+AI +公众号 +排行",
+          "notes": "AI公众号影响力榜单, 含阅读量数据"
+        },
+        {
+          "name": "B站-老麦的工具库",
+          "url": "space.bilibili.com",
+          "type": "bilibili",
+          "keywords": "+AI +工具 +测试",
+          "notes": "第一手全球AI工具追踪, RSSHub可订阅"
+        },
+        {
+          "name": "B站-秋葉aaaki",
+          "url": "space.bilibili.com",
+          "type": "bilibili",
+          "keywords": "+AI绘画 +SD +模型",
+          "notes": "国内SD推广第一人, RSSHub可订阅"
+        }
+      ],
+      "_notes": "中文AI社区源(v8.4新增)。Telegram频道可经t.me/s/预览页无鉴权抓取; 知识星球付费无API仅能抓公开预览帖; B站/微博/知乎经RSSHub聚合最稳定。Slack中文AI社群近乎空白(国内用飞书替代)。"
+    },
+    "dev_entrepreneur_signal": {
+      "label": "创业者/开发者信号源（v9 新层 · 高浓度认知/赚钱信号）",
+      "frequency": "daily",
+      "time_zone": "Asia/Shanghai",
+      "priority": 12,
+      "_notes": "调研自 GitHub/Hacker News/Show HN/Indie Hackers/Product Hunt 等。这类源是 AI 新工具、新玩法、新变现路径、真实营收数据的第一现场，浓度远高于公开热榜(L0)。研究证实：新=信息差（TrendRadar 增量模式 / DeepDiver 均验证），故这批源 priority 拉满。",
+      "entries": [
+        {
+          "name": "GitHub Trending",
+          "url": "https://github.com/trending",
+          "type": "github_trending",
+          "keywords": "+AI +agent +llm +tool",
+          "notes": "每日热门仓库，新 AI 工具/框架第一现场"
+        },
+        {
+          "name": "Hacker News 首页",
+          "url": "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=35",
+          "type": "hn_api",
+          "keywords": "+AI +startup +launch +open+source",
+          "notes": "HN 首页 AI/创业讨论，社区高信号"
+        },
+        {
+          "name": "Show HN",
+          "url": "https://hn.algolia.com/api/v1/search?tags=show_hn&hitsPerPage=35",
+          "type": "hn_api",
+          "keywords": "+AI +built +shipping +tool",
+          "notes": "创始人亲自发自己的产品，真实可动手"
+        },
+        {
+          "name": "Hacker News AI 话题",
+          "url": "https://hn.algolia.com/api/v1/search?query=ai&tags=story&hitsPerPage=35",
+          "type": "hn_api",
+          "keywords": "+agent +model +research +open",
+          "notes": "HN AI 标签，前沿研究/产品"
+        }
+      ]
+    },
+    "high_signal_blog": {
+      "label": "高信号博客/RSS（v9·P1 新层 · L1.5 认知/工程浓度源）",
+      "frequency": "daily",
+      "time_zone": "Asia/Shanghai",
+      "priority": 11,
+      "_notes": "P1 实施（2026-08-09）。来自架构蓝图 L1.5 层：Karpathy/Simon Willison/Lilian Weng/Hugging Face/The Gradient/Import AI/Sebastian Raschka/量子位。这批是 AI 新方法、新工程实践、认知框架的第一现场，浓度远高于公开热榜(L0)且比 L0.5 创业信号更偏'认知跃迁'。实测 14 个候选源：404 排除 deeplearning.ai/anthropic，403 排除 rsshub 机器之心，故用 8 个可达高信号源。type=rss/atom 均走 parse_feed（同时兼容 RSS/Atom）。",
+      "entries": [
+        {
+          "name": "Karpathy 博客",
+          "url": "https://karpathy.github.io/feed.xml",
+          "type": "rss",
+          "keywords": "+AI +LLM +neural +agent +build",
+          "notes": "AI 大牛一手方法论/工程思考"
+        },
+        {
+          "name": "Simon Willison 博客",
+          "url": "https://simonwillison.net/atom/everything/",
+          "type": "atom",
+          "keywords": "+AI +LLM +tool +open+source +prompt",
+          "notes": "AI 工具/开源实践一线笔记"
+        },
+        {
+          "name": "Lilian Weng 博客 (Lil'Log)",
+          "url": "https://lilianweng.github.io/lil-log/feed.xml",
+          "type": "rss",
+          "keywords": "+LLM +agent +RL +paper +alignment",
+          "notes": "深度技术长文，前沿综述"
+        },
+        {
+          "name": "Hugging Face Blog",
+          "url": "https://huggingface.co/blog/feed.xml",
+          "type": "rss",
+          "keywords": "+model +agent +open +diffusion +tutorial",
+          "notes": "新模型/新范式官方解读"
+        },
+        {
+          "name": "The Gradient",
+          "url": "https://thegradient.pub/rss/",
+          "type": "rss",
+          "keywords": "+AI +research +future +industry",
+          "notes": "AI 趋势/行业深度评论"
+        },
+        {
+          "name": "Import AI (Substack)",
+          "url": "https://importai.substack.com/feed",
+          "type": "rss",
+          "keywords": "+AI +policy +research +industry",
+          "notes": "Jack Clark 周报，AI 全局视野"
+        },
+        {
+          "name": "Sebastian Raschka 杂志",
+          "url": "https://magazine.sebastianraschka.com/feed",
+          "type": "rss",
+          "keywords": "+LLM +training +pytorch +tutorial",
+          "notes": "LLM 训练/工程实战"
+        },
+        {
+          "name": "量子位",
+          "url": "https://www.qbitai.com/feed",
+          "type": "rss",
+          "keywords": "+AI +大模型 +智能体 +论文",
+          "notes": "中文 AI 前沿快讯，接地气"
+        }
+      ]
+    },
+    "cross_circle": {
+      "label": "跨圈层渗透扫描（v8.3）",
+      "frequency": "weekly_rotation",
+      "time_zone": "Asia/Shanghai",
+      "priority": 8,
+      "rotation": [
+        "金融圈",
+        "跨境电商圈",
+        "科研圈",
+        "医疗圈",
+        "法律圈"
+      ],
+      "circles": {
+        "金融圈": {
+          "entries": [
+            {
+              "name": "雪球",
+              "url": "xueqiu.com/search?q=AI工具免费",
+              "type": "community",
+              "keywords": "+AI +免费 +工具 +羊毛 !付费 @limit:15"
+            },
+            {
+              "name": "脉脉",
+              "url": "maimai.cn/search?q=AI免费",
+              "type": "social_professional",
+              "keywords": "+AI +免费 +工具 +福利 @limit:15"
+            },
+            {
+              "name": "华泰涨乐",
+              "url": "htsec.com",
+              "type": "official_app",
+              "keywords": "+AI +免费 +Level-2 @limit:10"
+            }
+          ],
+          "search_terms": [
+            "网格交易",
+            "投研",
+            "量化",
+            "Level-2",
+            "研报",
+            "选股"
+          ],
+          "_max_source_age_days": 30
+        },
+        "跨境电商圈": {
+          "entries": [
+            {
+              "name": "雨果网",
+              "url": "cifnews.com/search?q=AI工具",
+              "type": "industry_media",
+              "keywords": "+AI +免费 +工具 +跨境电商 @limit:15"
+            },
+            {
+              "name": "知无不言",
+              "url": "zhihu.com/topic/跨境电商",
+              "type": "community",
+              "keywords": "+AI +免费 +工具 +推荐 @limit:15"
+            },
+            {
+              "name": "TKTOC",
+              "url": "tktoc.com",
+              "type": "industry_media",
+              "keywords": "+AI +免费 +工具 @limit:15"
+            }
+          ],
+          "search_terms": [
+            "Listing",
+            "爆款复刻",
+            "ROI",
+            "选品",
+            "Shopify",
+            "亚马逊"
+          ],
+          "_max_source_age_days": 30
+        },
+        "科研圈": {
+          "entries": [
+            {
+              "name": "小木虫",
+              "url": "muchong.com",
+              "type": "community",
+              "keywords": "+AI +免费 +工具 +科研 @limit:15"
+            },
+            {
+              "name": "贵安算力",
+              "url": "suanjia.cloud",
+              "type": "official_site",
+              "keywords": "+计算助研 +公益 +免费算力",
+              "notes": "⚠️官网曾多次无法访问，标注为不可达备用源。优先使用国家超算互联网(scnet.cn)替代"
+            },
+            {
+              "name": "国家超算互联网",
+              "url": "scnet.cn",
+              "type": "official_platform",
+              "keywords": "+优惠 +算力 +补贴 @limit:10"
+            }
+          ],
+          "search_terms": [
+            "降重",
+            "算力助研",
+            "基金项目",
+            "论文",
+            "超算",
+            "实验"
+          ],
+          "_max_source_age_days": 30
+        },
+        "医疗圈": {
+          "entries": [
+            {
+              "name": "丁香园",
+              "url": "dxy.cn",
+              "type": "community",
+              "keywords": "+AI +辅助诊断 +免费 +工具 @limit:15"
+            },
+            {
+              "name": "医脉通",
+              "url": "medlive.cn",
+              "type": "industry_media",
+              "keywords": "+AI +影像 +免费 +辅助 @limit:15"
+            },
+            {
+              "name": "梅斯医学",
+              "url": "medsci.cn",
+              "type": "industry_media",
+              "keywords": "+AI +科研 +免费 +工具 @limit:15"
+            }
+          ],
+          "search_terms": [
+            "AI辅助诊断",
+            "医学AI",
+            "临床决策",
+            "影像AI",
+            "智能问诊"
+          ],
+          "_max_source_age_days": 30
+        },
+        "法律圈": {
+          "entries": [
+            {
+              "name": "无讼",
+              "url": "wusong.com",
+              "type": "community",
+              "keywords": "+AI +法律 +免费 +工具 @limit:15"
+            },
+            {
+              "name": "法天使",
+              "url": "fatianshi.cn",
+              "type": "industry_platform",
+              "keywords": "+AI +合同审查 +免费 @limit:15"
+            },
+            {
+              "name": "知乎法律板块",
+              "url": "zhihu.com/topic/法律",
+              "type": "community",
+              "keywords": "+AI +法律 +免费 +工具 @limit:15"
+            }
+          ],
+          "search_terms": [
+            "AI合同审查",
+            "法律AI",
+            "智能法律",
+            "文书自动生成",
+            "法律科技"
+          ],
+          "_max_source_age_days": 30
+        }
+      }
+    },
+    "time_window_interception": {
+      "label": "时间窗口拦截（v8.3）",
+      "frequency": "daily",
+      "time_zone": "Asia/Shanghai",
+      "priority": 10,
+      "entries": [
+        {
+          "name": "HN Show HN",
+          "url": "news.ycombinator.com/show",
+          "type": "community",
+          "keywords": "+AI +tool +free +launch !dead @limit:10",
+          "time_window": "<6h",
+          "notes": "比Product Hunt快6-24h，比国内聚合平台快12-48h"
+        },
+        {
+          "name": "V2EX分享创造",
+          "url": "v2ex.com/go/create",
+          "type": "community",
+          "keywords": "+AI +tool +免费 +新 @limit:10",
+          "time_window": "<6h"
+        },
+        {
+          "name": "即刻AI内测情报",
+          "url": "jike.ai/topic/ai-beta",
+          "type": "social_closed",
+          "keywords": "+AI +新工具 +免费 +邀请码 @limit:10",
+          "time_window": "<12h"
+        },
+        {
+          "name": "NewsNow API",
+          "url": "newsnow.busiyi.world/api",
+          "type": "api_aggregator",
+          "keywords": "+AI +免费额度 +内测 +报名截止 @limit:20",
+          "notes": "聚合35+平台热榜，TrendRadar底层使用"
+        }
+      ]
+    },
+    "developer_benefits": {
+      "label": "开发者福利",
+      "frequency": "weekly_monday",
+      "time_zone": "Asia/Shanghai",
+      "priority": 7,
+      "entries": [
+        {
+          "name": "free-for.dev",
+          "url": "github.com/ripienaar/free-for-dev",
+          "type": "github",
+          "keywords": "git log --since='7 days ago' --oneline"
+        },
+        {
+          "name": "GitHub Student Pack",
+          "url": "education.github.com/pack",
+          "type": "official_site",
+          "keywords": "官方页面"
+        },
+        {
+          "name": "Google Cloud",
+          "url": "cloud.google.com/free",
+          "type": "official_site",
+          "keywords": "+免费层 +试用 @limit:5"
+        },
+        {
+          "name": "AWS Free Tier",
+          "url": "aws.amazon.com/free",
+          "type": "official_site",
+          "keywords": "+免费层 @limit:5"
+        },
+        {
+          "name": "Devpost",
+          "url": "devpost.com/hackathons",
+          "type": "aggregator",
+          "keywords": "+AI +hackathon +open @limit:10"
+        }
+      ]
+    },
+    "student_discounts": {
+      "label": "学生优惠",
+      "frequency": "weekly_monday",
+      "time_zone": "Asia/Shanghai",
+      "priority": 8,
+      "entries": [
+        {
+          "name": "GitHub Student Pack",
+          "url": "education.github.com/pack",
+          "type": "official_site"
+        },
+        {
+          "name": "JetBrains",
+          "url": "jetbrains.com/student",
+          "type": "official_site"
+        },
+        {
+          "name": "苹果教育优惠",
+          "url": "apple.com.cn/education",
+          "type": "official_site"
+        },
+        {
+          "name": "Cursor学生(v8.4更新)",
+          "url": "cursor.com/students",
+          "type": "official_site",
+          "notes": "⚠️2026-06-25关闭免费1年Pro折扣! 改为活动credits制, 需关注官网"
+        },
+        {
+          "name": "GitHub Copilot学生免费",
+          "url": "education.github.com/pack",
+          "type": "official_site",
+          "notes": "含在Student Pack中, Pro级别免费"
+        },
+        {
+          "name": "Notion学生免费",
+          "url": "notion.so/students",
+          "type": "official_site",
+          "notes": "免费升级至Plus计划, .edu邮箱验证"
+        },
+        {
+          "name": "Figma教育优惠",
+          "url": "figma.com/education",
+          "type": "official_site",
+          "notes": "免费Professional+FigJam+Dev Mode"
+        },
+        {
+          "name": "AWS Educate",
+          "url": "aws.amazon.com/education/awseducate",
+          "type": "official_site",
+          "notes": "$40-$100额度+学习资源, .edu邮箱"
+        },
+        {
+          "name": "Azure学生订阅",
+          "url": "azure.microsoft.com/free/students",
+          "type": "official_site",
+          "notes": "$100额度12个月, 无需信用卡, 25+免费服务"
+        },
+        {
+          "name": "Autodesk学生免费",
+          "url": "autodesk.com/education/edu-software",
+          "type": "official_site",
+          "notes": "AutoCAD/Maya/3ds Max/Fusion 360免费1年(可续), 商业价值$5000+/年"
+        },
+        {
+          "name": "Adobe CC学生优惠",
+          "url": "adobe.com/creativecloud/buy/students.html",
+          "type": "official_site",
+          "notes": "全部CC应用, 约4-6折"
+        },
+        {
+          "name": "Tableau学生免费",
+          "url": "tableau.com/academic/students",
+          "type": "official_site",
+          "notes": "免费Desktop Professional 1年许可"
+        },
+        {
+          "name": "Microsoft 365教育版",
+          "url": "microsoft.com/education/products/office",
+          "type": "official_site",
+          "notes": "免费Word/Excel/PowerPoint+1TB OneDrive, .edu邮箱"
+        },
+        {
+          "name": "Unity学生计划",
+          "url": "unity.com/student",
+          "type": "official_site",
+          "notes": "免费Unity Student+Asset Store 20%折扣+免费资源包"
+        },
+        {
+          "name": "Zed编辑器学生",
+          "url": "zed.dev/education",
+          "type": "official_site",
+          "notes": "免费Zed Pro 1年+每月$10 AI token额度"
+        },
+        {
+          "name": "Canva学生免费",
+          "url": "canva.com/education",
+          "type": "official_site",
+          "notes": "免费Canva Pro全部高级功能"
+        },
+        {
+          "name": "Namecheap学生域名",
+          "url": "namecheap.com",
+          "type": "official_site",
+          "notes": "免费.me域名1年+SSL证书(via GitHub Pack)"
+        },
+        {
+          "name": "DigitalOcean学生",
+          "url": "digitalocean.com/github-students",
+          "type": "official_site",
+          "notes": "$200云服务额度(via GitHub Pack)"
+        },
+        {
+          "name": "Replit学生黑客",
+          "url": "replit.com",
+          "type": "official_site",
+          "notes": "免费Hacker计划1年(via GitHub Pack)"
+        },
+        {
+          "name": "JetBrains Academy",
+          "url": "jetbrains.com/academy",
+          "type": "official_site",
+          "notes": "100+编程课程, 含在JetBrains学生许可中"
+        },
+        {
+          "name": "Google for Education",
+          "url": "edu.google.com",
+          "type": "official_site",
+          "notes": "Workspace for Education, 中国大陆不适用"
+        }
+      ]
+    },
+    "hotlist_keyword_monitor": {
+      "label": "热榜关键词监控（v8.2）",
+      "frequency": "daily",
+      "time_zone": "Asia/Shanghai",
+      "priority": 9,
+      "entries": [
+        {
+          "name": "NewsNow热搜API",
+          "url": "newsnow.busiyi.world/api",
+          "type": "api",
+          "keywords": "+AI大赛 +人工智能比赛 +hackathon +创新大赛 +报名截止 +免费额度 +内测 @limit:30",
+          "notes": "一次性请求覆盖35+平台（抖音/微博/百度/知乎/B站等）"
+        },
+        {
+          "name": "抖音热搜",
+          "url": "douyin.com/hot",
+          "type": "social",
+          "keywords": "+AI大赛 +人工智能 +比赛 +创新大赛 @limit:10",
+          "notes": "息壤杯实际发现渠道"
+        }
+      ]
+    },
+    "consumer_auxiliary": {
+      "label": "技术产品消费辅助（7类）",
+      "frequency": "daily",
+      "time_zone": "Asia/Shanghai",
+      "priority": 5,
+      "entries": [
+        {
+          "name": "什么值得买",
+          "url": "smzdm.com",
+          "type": "aggregator",
+          "keywords": "+今日好价 +口令 +限时活动 @limit:30",
+          "_notes": "生活消费类交叉验证金标准"
+        },
+        {
+          "name": "京东国补",
+          "url": "jd.com",
+          "type": "platform",
+          "keywords": "+家电588 +数码630 +国补",
+          "_notes": "15%立减"
+        },
+        {
+          "name": "夸克网盘",
+          "url": "夸克APP",
+          "type": "official_app",
+          "keywords": "+SVIP +福利码"
+        },
+        {
+          "name": "88vip/京东PLUS",
+          "url": "各自官方页面",
+          "type": "official_site",
+          "keywords": "+会员日 +专属优惠"
+        }
+      ]
+    },
+    "bank_ai_card_welfare": {
+      "label": "银行 AI 联名卡（M6 新增·跨圈盲区，实测可达）",
+      "frequency": "daily",
+      "time_zone": "Asia/Shanghai",
+      "priority": 7,
+      "entries": [
+        {
+          "name": "招行信用卡中心",
+          "url": "creditcard.cmbchina.com",
+          "type": "official_site",
+          "keywords": "+联名 +AI +权益 +新客",
+          "notes": "实测200/4.6KB/0链接(JS壳)低yield，靠关键词命中活动子页"
+        },
+        {
+          "name": "浦发信用卡",
+          "url": "www.spdbccc.com.cn",
+          "type": "official_site",
+          "keywords": "+联名 +AI +权益",
+          "notes": "实测200/53KB/204链接优"
+        },
+        {
+          "name": "平安信用卡",
+          "url": "creditcard.pingan.com",
+          "type": "official_site",
+          "keywords": "+联名 +AI +权益",
+          "notes": "实测200/29KB/92链接良"
+        },
+        {
+          "name": "农行信用卡",
+          "url": "www.abchina.com/cn/CreditCard",
+          "type": "official_site",
+          "keywords": "+联名 +AI +权益",
+          "notes": "实测200/79KB/257链接优"
+        },
+        {
+          "name": "民生信用卡",
+          "url": "www.cmbc.com.cn/creditcard",
+          "type": "official_site",
+          "keywords": "+联名 +AI +权益",
+          "notes": "实测200/284KB/625链接优"
+        }
+      ]
+    },
+    "cross_circle_finance_welfare": {
+      "label": "跨圈-金融（M6 新增·东方财富/雪球）",
+      "frequency": "daily",
+      "priority": 6,
+      "entries": [
+        {
+          "name": "东方财富资讯",
+          "url": "www.eastmoney.com",
+          "type": "official_site",
+          "keywords": "+AI +科技 +金融",
+          "notes": "实测200/327KB/1378链接优(金融跨圈主力)"
+        },
+        {
+          "name": "雪球热帖",
+          "url": "xueqiu.com",
+          "type": "official_site",
+          "keywords": "+AI +大模型",
+          "notes": "实测200/110KB/0链接(JS重渲染)低yield辅助"
+        }
+      ]
+    },
+    "cross_circle_ecom_welfare": {
+      "label": "跨圈-跨境电商（M6 新增·雨果网/知无不言）",
+      "frequency": "daily",
+      "priority": 6,
+      "entries": [
+        {
+          "name": "雨果网",
+          "url": "www.cifnews.com",
+          "type": "official_site",
+          "keywords": "+AI +工具 +政策",
+          "notes": "实测200/436KB/989链接优(rss.xml为RSS候选)"
+        },
+        {
+          "name": "知无不言",
+          "url": "www.sellerask.com",
+          "type": "official_site",
+          "keywords": "+AI +工具",
+          "notes": "实测HTTP444被WAF拦截，建议先加观察或换源"
+        }
+      ]
+    },
+    "cross_circle_research_welfare": {
+      "label": "跨圈-科研（M6 新增·小木虫）",
+      "frequency": "daily",
+      "priority": 6,
+      "entries": [
+        {
+          "name": "小木虫",
+          "url": "muchong.com",
+          "type": "official_site",
+          "keywords": "+算力 +经费 +AI +基金",
+          "notes": "实测200/36KB/135链接(gbk)良"
+        }
+      ]
+    },
+    "cross_circle_medical_welfare": {
+      "label": "跨圈-医疗（M6 新增·潜在盲区·待验证）",
+      "frequency": "weekly_rotation",
+      "priority": 4,
+      "entries": [
+        {
+          "name": "丁香园",
+          "url": "www.dxy.cn",
+          "type": "official_site",
+          "keywords": "+AI +医疗 +工具",
+          "notes": "潜在盲区，待验证可达性"
+        },
+        {
+          "name": "医脉通",
+          "url": "www.medlive.cn",
+          "type": "official_site",
+          "keywords": "+AI +临床",
+          "notes": "潜在盲区，待验证可达性"
+        }
+      ]
+    },
+    "cross_circle_legal_welfare": {
+      "label": "跨圈-法律（M6 新增·潜在盲区·待验证）",
+      "frequency": "weekly_rotation",
+      "priority": 4,
+      "entries": [
+        {
+          "name": "无讼",
+          "url": "www.wusong.com",
+          "type": "official_site",
+          "keywords": "+AI +法律",
+          "notes": "潜在盲区，待验证可达性"
+        },
+        {
+          "name": "法律快车",
+          "url": "www.lawtime.cn",
+          "type": "official_site",
+          "keywords": "+AI +法律",
+          "notes": "潜在盲区，待验证可达性"
+        }
+      ]
+    },
+    "global_entrepreneur": {
+      "label": "全球创业者/副业信号源（L2 公开·Product Hunt/Lobsters，零投喂）",
+      "frequency": "daily",
+      "time_zone": "Asia/Shanghai",
+      "priority": 12,
+      "_notes": "英文全球社区，用户日常读中文 AI 内容，这是不同信息环境。Product Hunt 受众创业者/求职者（profiles=entrepreneur,jobseeker→fit 0.38→陌生视界席）；Lobsters 开发者主场（profiles=developer,ai_user→fit 1.0→该动手席，与 HN 互补增多样）。原 Reddit 系 .json 在本环境被数据中心 IP 403 硬墙，故用可达等价源顶替同一跨圈层目的。profiles 字段驱动 identity_fit，是跨圈层席落地开关。",
+      "entries": [
+        {
+          "name": "Product Hunt 新品榜",
+          "url": "https://www.producthunt.com/feed",
+          "type": "rss",
+          "keywords": "+ai +saas +tool +launch +product +startup",
+          "profiles": "entrepreneur,jobseeker",
+          "notes": "全球新品/创业发布，跨圈层创业视角"
+        },
+        {
+          "name": "Lobsters 热门",
+          "url": "https://lobste.rs/rss",
+          "type": "rss",
+          "keywords": "+programming +ai +tool +open+source +show",
+          "profiles": "developer,ai_user",
+          "notes": "英文开发者社区，与 HN 互补"
+        }
+      ]
+    },
+    "zh_community": {
+      "label": "中文社区系信号源（L2 公开·V2EX/少数派/阮一峰，零投喂）",
+      "frequency": "daily",
+      "time_zone": "Asia/Shanghai",
+      "priority": 11,
+      "_notes": "中文消费者/创作者社区，用户是 AI-power-user 不常住这些圈。受众打 consumer/entrepreneur（不含 developer/ai_user）→真·跨圈层 fit<0.5。V2EX 用官方 API（/api/topics/hot.json，本环境可达，RSSHub 全站路由被 Cloudflare 403）；少数派/阮一峰用其原生 RSS/Atom。",
+      "entries": [
+        {
+          "name": "V2EX 热门话题 API",
+          "url": "https://www.v2ex.com/api/topics/hot.json",
+          "type": "v2ex_api",
+          "keywords": "+AI +工具 +创业 +产品 +副业 +效率",
+          "profiles": "entrepreneur,consumer",
+          "notes": "中文技术创意社区，跨圈层"
+        },
+        {
+          "name": "少数派 最新文章 RSS",
+          "url": "https://sspai.com/feed",
+          "type": "rss",
+          "keywords": "+AI +工具 +效率 +免费 +技巧",
+          "profiles": "consumer",
+          "notes": "中文效率/工具消费者社区，跨圈层"
+        },
+        {
+          "name": "阮一峰周刊 Atom",
+          "url": "https://www.ruanyifeng.com/blog/atom.xml",
+          "type": "rss",
+          "keywords": "+技术 +编程 +工具 +思维 +方法",
+          "profiles": "consumer",
+          "notes": "中文技术/思维周刊，跨圈层"
+        },
+        {
+          "name": "V2EX 最新话题 API",
+          "url": "https://www.v2ex.com/api/topics/latest.json",
+          "type": "v2ex_api",
+          "keywords": "+AI +工具 +创业 +产品 +副业 +效率 +技术",
+          "profiles": "entrepreneur,consumer",
+          "notes": "中文技术创意社区·最新流，与热门互补增新鲜度"
+        }
+      ]
+    }
+  },
+  "validation_config": {
+    "_description": "Perplexity-style 4-layer validation config",
+    "layers": [
+      {
+        "layer": 1,
+        "name": "semantic_consistency",
+        "description": "语义一致性检查：信息内容是否自洽？额度/时间/条件是否有矛盾？",
+        "auto_detect": [
+          "额度矛盾（如'免费'但需'充值'）",
+          "时间矛盾（如'永久有效'但'截止XX'）",
+          "条件矛盾（如'零门槛'但'需XX认证'）"
+        ]
+      },
+      {
+        "layer": 2,
+        "name": "source_credibility",
+        "description": "来源可信度检查：来源是官方一手还是N手转载？至少有1个官方一手来源才能标'已验证'。",
+        "credibility_tiers": {
+          "tier_1_official": [
+            "官网",
+            "官方公众号",
+            "官方APP"
+          ],
+          "tier_2_authoritative": [
+            "GitHub 110K+ stars项目",
+            "政府官网",
+            "权威媒体首发"
+          ],
+          "tier_3_community": [
+            "V2EX",
+            "小红书",
+            "什么值得买"
+          ],
+          "tier_4_low": [
+            "个人博客",
+            "聚合文章",
+            "转载"
+          ]
+        }
+      },
+      {
+        "layer": 3,
+        "name": "time_anchor",
+        "description": "时间锚定检查：来源发布时间≤30天？长期活动是否有独立验证？",
+        "thresholds": {
+          "≤7天": "可信度高，可直接使用",
+          "7-30天": "标注'来源可能过时'，需补充官方验证",
+          ">30天": "不得单独作为主要来源，必须访问官网核实当前状态",
+          "无日期": "标注'来源日期缺失'，降级处理"
+        }
+      },
+      {
+        "layer": 4,
+        "name": "logic_loop",
+        "description": "逻辑闭环检查：获取路径是否完整可操作？门槛是否与实际条件一致？",
+        "checks": [
+          "获取路径是否可执行（不能是'去官网看看'）",
+          "门槛条件是否明确（需XX身份/地区）",
+          "隐私成本是否准确标注",
+          "是否存在SearchClaw-style质量门止回"
+        ]
+      }
+    ]
+  },
+  "scan_execution_protocol": {
+    "_description": "v8.4新增：扫描执行协议，解决'频率配置形同虚设'问题",
+    "step_1_read_frequency": "扫描前必须读取sources.json，按frequency字段过滤本次需扫描的条目。frequency=daily→每次扫描必扫; frequency=weekly_monday→每周一扫描; frequency=weekly_rotation→按rotation数组轮换",
+    "step_2_filter_by_date": "检查上次scan-log的时间戳。若距上次扫描<24h且frequency=daily，可跳过；若距上次扫描<7天且frequency=weekly，可跳过",
+    "step_3_execute_adaptive": "扫描后检查最近3次scan-log。若连续3次new_items≥2，将该分类frequency提升一级(weekly→daily)；若连续3次new_items=0，将frequency降一级(daily→weekly)。频率调整记录写入scan-log的frequency_adjustments字段",
+    "step_4_log_standardized": "每次扫描必须写入scan-log.jsonl，格式：{scan_time, scan_version, channels_scanned[], data_sources_used[], new_items, updated_items, expired_items, frequency_adjustments[], cross_circle_rotation_next}",
+    "step_5_reverify_expired": "扫描前必须检查state.jsonl中next_verify_due < now的条目，本次扫描必须优先重新核实这些条目。time_decay_model的P(stale)>0.7的条目也必须重新核实",
+    "minimum_scan_frequency": "建议用户每48小时至少触发一次扫描。若超过7天未扫描，下次扫描时必须执行全量扫描（所有frequency的分类）+跨圈层轮换扫描"
+  },
+  "time_decay_model": {
+    "_description": "FreshCache-style exponential decay model for automated staleness detection",
+    "_formula": "P(stale) = 1 - exp(-λ × age_hours)",
+    "_usage": "当P(stale) > 0.7时自动标记为需重新核实",
+    "lambda_by_type": {
+      "限时优惠": 0.02,
+      "AI厂商跨界福利": 0.06,
+      "赛事报名（临近截止）": 0.08,
+      "赛事报名（长期）": 0.01,
+      "注册额度": 0.005,
+      "内测名额": 0.03,
+      "平台口令": 0.02,
+      "政策申报": 0.008,
+      "永久免费": 0.002,
+      "时间窗口拦截（新产品）": 0.1
+    },
+    "_example": "限时优惠24小时后：P(stale) = 1 - exp(-0.02×24) ≈ 0.38。72小时后：P(stale) ≈ 0.76 → 自动标记需重新核实。"
+  },
+  "adaptive_frequency": {
+    "_description": "基于变化率自适应调整扫描频率——高变化率领域提高频率，稳定领域降低频率",
+    "rules": [
+      {
+        "if": "连续3次扫描发现新条目≥2",
+        "then": "提升扫描频率1档（如每3天→每天）"
+      },
+      {
+        "if": "连续3次扫描未发现任何新条目",
+        "then": "降低扫描频率1档（如每天→每3天）"
+      },
+      {
+        "if": "条目平均存活时间<24h",
+        "then": "提升至每日2次扫描"
+      }
+    ],
+    "frequency_levels": [
+      "每12小时",
+      "每日",
+      "每3天",
+      "每周",
+      "每月"
+    ]
+  },
+  "evergreen_classification": {
+    "_description": "EverGreenQA-style evergreen vs volatile classification",
+    "evergreen": {
+      "definition": "长期稳定有效，不受时间窗口影响",
+      "examples": [
+        "GitHub Student Pack",
+        "JetBrains学生免费",
+        "free-for.dev永久免费层"
+      ],
+      "scan_frequency": "每月核实",
+      "score_decay": "slow"
+    },
+    "volatile": {
+      "definition": "高度时间敏感，错过窗口即失效",
+      "examples": [
+        "千问1元柠檬水（每日限量）",
+        "限时优惠",
+        "内测名额",
+        "赛事报名截止"
+      ],
+      "scan_frequency": "每日多次核实",
+      "score_decay": "fast"
+    },
+    "semi_volatile": {
+      "definition": "有限时间窗口但较长（数周到数月）",
+      "examples": [
+        "国补",
+        "政策申报",
+        "注册额度"
+      ],
+      "scan_frequency": "每周核实",
+      "score_decay": "medium"
+    }
+  },
+  "community_verification": {
+    "_description": "free-for.dev-style community verification mechanism (1100+ contributors model)",
+    "methods": [
+      {
+        "name": "GitHub Issues验证",
+        "description": "在free-for.dev等项目中搜索相关issue讨论，确认服务状态和可用性"
+      },
+      {
+        "name": "V2EX社区验证",
+        "description": "搜索V2EX相关帖子，确认中文用户实际体验"
+      },
+      {
+        "name": "什么值得买评论验证",
+        "description": "检查smzdm评论，确认优惠实际可用性"
+      },
+      {
+        "name": "小红书实测验证",
+        "description": "搜索小红书实测帖，确认获取路径可操作"
+      }
+    ],
+    "rules": [
+      "至少通过2个社区验证渠道确认可用性",
+      "优先使用有截图/实测记录的社区帖子",
+      "单一匿名来源不纳入验证"
+    ]
+  }
+}
