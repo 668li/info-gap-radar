@@ -109,6 +109,9 @@ def main():
     p_scan.add_argument("--respect-interval", action="store_true",
                         help="分层调度：只抓距上次抓取已超过 crawl_interval_minutes 的源"
                              "（供每 3 小时快速扫用；默认全量）")
+    p_scan.add_argument("--dry-run", action="store_true",
+                        help="试抓（ADR 0008）：指定 --source-id 时真实抓取但回滚不落库；"
+                             "否则仅列待抓清单")
 
     p_ent = sub.add_parser("entity", help="M2 实体化：raw_item → topic 证据关联")
     p_ent.add_argument("--reset", action="store_true", help="清空关联并重跑")
@@ -142,6 +145,11 @@ def main():
                       help="导出行为真值到 data/gold.jsonl，并抽被拒难例到 data/gold_pending.jsonl")
     p_ge.add_argument("--import", dest="import_labels", action="store_true",
                       help="把 gold_pending.jsonl 中已标注条目并入 gold.jsonl（按标题去重幂等）")
+    p_sm = sub.add_parser("source-mode", help="信号源开关（ADR 0008）：signal_only=只作证据折叠附录，不占主榜席")
+    p_sm.add_argument("source_ref", help="信源 id 或名称片段")
+    p_sm.add_argument("mode", choices=["editorial", "signal_only"])
+    p_ti = sub.add_parser("tune-intervals", help="间隔自适应（ADR 0008）：按近 7 天产出调 crawl_interval（每日一次，X/浏览器/盯梢源豁免）")
+    p_ti.add_argument("--dry-run", action="store_true", help="只算不写")
     p_ver = sub.add_parser("verify", help="真值核验差分回填（spec R10/R11；核验不了传 --unverified）")
     p_ver.add_argument("--topic-id", type=int, required=True)
     p_ver.add_argument("--status", default=None, choices=["可领", "已领完", "信息不足"],
@@ -368,8 +376,12 @@ def main():
         conn = db.get_connection()
         try:
             stat = fetcher.run_scan(conn, limit=args.limit, source_id=args.source_id,
+                                    dry_run=getattr(args, "dry_run", False),
                                     respect_interval=getattr(args, "respect_interval", False))
-            print(f"[radar] 采集批次 {stat.get('batch_id')}: 成功 {stat.get('success')} / 失败 {stat.get('fail')} / 新条目 {stat.get('new_items')}")
+            if stat.get("dry"):
+                print(f"[radar] 试抓完成：源 {stat.get('sources')} · 去重后新条目 {stat.get('new_items')}（未落库）")
+            else:
+                print(f"[radar] 采集批次 {stat.get('batch_id')}: 成功 {stat.get('success')} / 失败 {stat.get('fail')} / 新条目 {stat.get('new_items')}")
         finally:
             conn.close()
     elif cmd == "entity":
@@ -482,6 +494,27 @@ def main():
                   f" · accuracy={gate_eval._fmt_ratio(m['accuracy'])}"
                   f" · 漏收 {m['fn_n']} / 误放 {m['fp_n']}")
             print(f"[radar] 校准报告: {res['report_path']}")
+    elif cmd == "source-mode":
+        conn = db.get_connection()
+        try:
+            st = fetcher.set_participation_mode(conn, args.source_ref, args.mode)
+        finally:
+            conn.close()
+        print(f"[radar] [{st['source_id']}] {st['name']}: {st['from']} → {st['to']}"
+              + ("（signal_only：独供话题折叠附录，不占主榜席）" if st["to"] == "signal_only" else ""))
+    elif cmd == "tune-intervals":
+        conn = db.get_connection()
+        try:
+            st = fetcher.tune_intervals(conn, dry_run=args.dry_run)
+        finally:
+            conn.close()
+        if st.get("skipped"):
+            print(f"[radar] 间隔自适应: {st['skipped']}")
+        else:
+            print(f"[radar] 间隔自适应: 扫 {st['scanned']} 源 · 提频 {st['speedup']} / 降频 {st['slowdown']}"
+                  + ("（dry-run 未写库）" if st.get("dry") else ""))
+            for c in st["changes"][:15]:
+                print(f"    [{c['source_id']}] {c['name']}: 7天{c['yield7']}条 {c['from']}→{c['to']}min")
     elif cmd == "verify":
         import welfare_enrich
         if args.unverified:
@@ -1129,6 +1162,20 @@ def main():
                       f"（重复跳过 {ist.get('dup_skipped', 0)} / 乱行 {ist.get('bad', 0)}）")
             except Exception as e:
                 print(f"[radar] ⚠️ act 收件箱解析跳过（不影响主链路）: {type(e).__name__}: {e}")
+            # 信源间隔自适应（2026-09-29 ADR 0008 F3）：按近 7 天产出调
+            # crawl_interval——高产提频、零产降频；X/浏览器/盯梢源豁免（合规红线
+            # 与指纹节奏人工把控），失败源不动。每日一次（CN 日界守卫）。
+            # 失败不阻断（同上模式：调参是增强层，抖动不挡主链路）。
+            print("[radar] === 6.9/6 信源间隔自适应（每日一次，失败不阻断）===")
+            try:
+                tstat = fetcher.tune_intervals(conn)
+                if tstat.get("skipped"):
+                    print(f"[radar] 间隔自适应: {tstat['skipped']}")
+                else:
+                    print(f"[radar] 间隔自适应: 扫 {tstat['scanned']} 源 · "
+                          f"提频 {tstat['speedup']} / 降频 {tstat['slowdown']}")
+            except Exception as e:
+                print(f"[radar] ⚠️ 间隔自适应跳过（不影响主链路）: {type(e).__name__}: {e}")
             # 心跳：doctor/缺勤自检依据（2026-09-04/07/08 三天静默缺勤事故后加）
             db.set_config(conn, doctor.HEARTBEAT_KEY,
                           datetime_now_utc_iso())

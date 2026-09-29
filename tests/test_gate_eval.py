@@ -163,6 +163,28 @@ class TestReplay(unittest.TestCase):
         self.assertTrue(passed)
         self.assertEqual(reasons, [])
 
+    def test_ai_vocabulary_gap_fixed_minimax_and_manus(self):
+        """ADR 0007 基线漏收修复（t880/r80257）：MiniMax/Manus/Grok/bot 进 AI 词表，
+        非AI限免闸放行真羊毛；词表补齐数据驱动（基线 3 漏收中 2 条根因）。"""
+        for title in ("SkyProduction限免活动第二期：MiniMax H3会员限时免费无限用！",
+                      "Manus 新产品发布 cue.im，限时免费"):
+            passed, reasons = gate_eval.replay({"title": title, "summary": ""})
+            self.assertTrue(passed, f"{title} ← {reasons}")
+
+    def test_news_genre_stands_down_for_claim_title(self):
+        """t1505 漏收修复：快讯电头 + 领取动作并存时体裁闸让位（ADR 0007 基线错例）。"""
+        passed, reasons = gate_eval.replay(
+            {"title": "[快讯]美团LongCat-2.5-Preview 上线了。之前实名认证过的送500万token",
+             "summary": ""})
+        self.assertTrue(passed, str(reasons))
+
+    def test_news_genre_still_rejects_plain_wire_news(self):
+        """豁免不扩大：无福利词的快讯照旧体裁拒（防豁免面失控）。"""
+        passed, reasons = gate_eval.replay(
+            {"title": "财联社9月29日电，日本8月煤炭进口总量同比下降8.2%", "summary": ""})
+        self.assertFalse(passed)
+        self.assertTrue(any("体裁" in r for r in reasons))
+
 
 class TestExportBloodRules(_PatchedPathsMixin, unittest.TestCase):
     """ADR 0007 决策③血统规则：act>feedback、生命周期不进 gold、人工资产保留。"""

@@ -1854,10 +1854,34 @@ def run_scan(conn, limit: int | None = None, source_id: int | None = None, dry_r
         sources = [dict(s) for s in rows]
 
     if dry_run:
-        print(f"[fetcher:dry-run] 待抓取信源 {len(sources)} 条")
-        for s in sources:
-            print(f"  - [{s['id']}] {s['name']} | {s['biz_url']} | {s['source_type']}")
-        return {"sources": len(sources), "dry": True}
+        # 试抓（2026-09-29 ADR 0008，AIHOT「试抓一次」内化）：显式 --source-id 时
+        # 真实走完 采集→解析→去重→落库 链路，事务末尾 ROLLBACK——t_raw_item/
+        # 水位线/探活状态/扫描日志零残留（crawl_source 调用链内部无 commit，
+        # 隐式事务可整体回滚）。未指定 source_id 保持旧语义：仅列待抓清单
+        # （全量真试抓网络成本高，试抓是单源动作）。
+        if not source_id:
+            print(f"[fetcher:dry-run] 待抓取信源 {len(sources)} 条（仅列清单；--source-id N 才真试抓）")
+            for s in sources:
+                print(f"  - [{s['id']}] {s['name']} | {s['biz_url']} | {s['source_type']}")
+            return {"sources": len(sources), "dry": True}
+        s = sources[0]
+        print(f"[fetcher:dry-run] 试抓 [{s['id']}] {s['name']}（真实抓取，结束后回滚不落库）")
+        res = crawl_source(conn, dict(s))
+        if res and res[0].get("_error"):
+            print(f"  [DRY-FAIL] {res[0]['_error']}")
+            conn.rollback()
+            return {"sources": 1, "success": 0, "fail": 1, "new_items": 0, "dry": True}
+        r = res[0] if res else {}
+        print(f"  [DRY-OK] 抽取 {r.get('count', 0)} 条 · 去重后新条目 {r.get('inserted', 0)}"
+              f" · keyword_filter 预过滤 {r.get('filtered', 0)}")
+        for i, it in enumerate(conn.execute(
+                "SELECT title, url FROM t_raw_item WHERE source_id=? ORDER BY id DESC LIMIT 10",
+                (s["id"],)).fetchall(), 1):
+            print(f"    {i}. {str(it['title'] or it['url'] or '')[:66]}")
+        conn.rollback()  # 试抓不落库：以上写入全部丢弃
+        print("[fetcher:dry-run] 已回滚——库未写入任何行")
+        return {"sources": 1, "success": 0 if not r else 1, "fail": 0 if r else 1,
+                "new_items": r.get("inserted", 0), "dry": True}
 
     import uuid
     batch_id = "scan_" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + uuid.uuid4().hex[:4]
@@ -1913,6 +1937,109 @@ def run_scan(conn, limit: int | None = None, source_id: int | None = None, dry_r
     )
     conn.commit()
     return {"batch_id": batch_id, "sources": len(sources), "success": success, "fail": fail, "new_items": new_items}
+
+
+# ============ F2 信号源参与模式（ADR 0008） ============
+PARTICIPATION_MODES = ("editorial", "signal_only")
+
+
+def set_participation_mode(conn, source_ref: str, mode: str) -> dict:
+    """设置信源参与模式并留痕。
+
+    editorial（默认）= 全量参与榜单；signal_only = 条目照常采集评分富化，但其
+    话题若无任何 editorial 源佐证，主榜准入判负、折叠附录区（digest 侧消费，
+    见 digest.signal_only_topic_ids / ledger_pool）。
+    """
+    if mode not in PARTICIPATION_MODES:
+        raise ValueError(f"mode 必须是 {PARTICIPATION_MODES} 之一: {mode!r}")
+    if str(source_ref).isdigit():
+        row = conn.execute("SELECT id, name, participation_mode FROM t_source WHERE id=?",
+                           (int(source_ref),)).fetchone()
+    else:
+        row = conn.execute("SELECT id, name, participation_mode FROM t_source WHERE name LIKE ?",
+                           (f"%{source_ref}%",)).fetchone()
+    if not row:
+        raise LookupError(f"信源不存在: {source_ref!r}")
+    conn.execute("UPDATE t_source SET participation_mode=? WHERE id=?", (mode, row["id"]))
+    conn.execute(
+        "INSERT INTO t_audit_log (profile_id, actor, action, target_type, target_id, detail) "
+        "VALUES (?, 'agent', 'source_participation', 'source', ?, ?)",
+        (PROFILE_DEFAULT, str(row["id"]),
+         json.dumps({"from": row["participation_mode"], "to": mode}, ensure_ascii=False)))
+    conn.commit()
+    return {"source_id": row["id"], "name": row["name"],
+            "from": row["participation_mode"], "to": mode}
+
+
+# ============ F3 间隔自适应（ADR 0008） ============
+# 每日一次：按近 7 天产出调整 crawl_interval_minutes——高产减半、零产加倍。
+# 豁免整类：登录态/基线指纹源（BROWSER_X 合规红线 ≥12h、BROWSER_DISCOURSE、
+# WEB_PAGE_WATCH）与 MANUAL；失败源不动（doctor/rent 管辖）；已到天花板的
+# 零产源不再动。
+TUNE_ACTION = "interval_tune"
+_TUNE_SKIP_TYPES = ("BROWSER_X", "BROWSER_DISCOURSE", "WEB_PAGE_WATCH", "MANUAL")
+_TUNE_FLOOR = 60          # 提频地板（分钟）
+_TUNE_CEIL = 1440         # 降频天花板（一天；再慢交给 rent PAUSE）
+_TUNE_HIGH_YIELD = 40     # 近 7 天 raw 条数 ≥ 此值视为高产
+
+
+def _tune_used_today(conn) -> bool:
+    """每日一次守卫：CN 日界零点（= 前一日 16:00Z）以来已有 interval_tune 留痕即真。"""
+    threshold = (datetime.now(timezone.utc) - timedelta(hours=8)).strftime("%Y-%m-%dT16:00:00")
+    row = conn.execute(
+        "SELECT COUNT(*) AS c FROM t_audit_log WHERE action=? AND created_at >= ?",
+        (TUNE_ACTION, threshold)).fetchone()
+    return row["c"] > 0
+
+
+def tune_intervals(conn, dry_run: bool = False) -> dict:
+    """按近 7 天产出自适应抓取间隔（每日一次；dry_run 只算不写）。"""
+    if not dry_run and _tune_used_today(conn):
+        return {"skipped": "今日已调（每日一次守卫）"}
+    since = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S")
+    rows = conn.execute(
+        """SELECT id, name, source_type, crawl_interval_minutes, consecutive_fail_count
+           FROM t_source WHERE status='ACTIVE' AND deleted=0 AND source_type <> 'MANUAL'"""
+    ).fetchall()
+    speedup = slowdown = 0
+    changes: list[dict] = []
+    for r in rows:
+        if (r["source_type"] or "") in _TUNE_SKIP_TYPES:
+            continue
+        if (r["consecutive_fail_count"] or 0) > 0:
+            continue
+        cur = int(r["crawl_interval_minutes"] or 240)
+        y = conn.execute(
+            "SELECT COUNT(*) AS c FROM t_raw_item WHERE source_id=? AND fetched_at >= ?",
+            (r["id"], since)).fetchone()["c"]
+        if y >= _TUNE_HIGH_YIELD:
+            newv = max(_TUNE_FLOOR, cur // 2)
+        elif y == 0:
+            if cur >= _TUNE_CEIL:
+                continue
+            newv = min(_TUNE_CEIL, cur * 2)
+        else:
+            continue
+        if newv == cur:
+            continue
+        changes.append({"source_id": r["id"], "name": r["name"], "yield7": y,
+                        "from": cur, "to": newv})
+        if newv < cur:
+            speedup += 1
+        else:
+            slowdown += 1
+    if changes and not dry_run:
+        for c in changes:
+            conn.execute("UPDATE t_source SET crawl_interval_minutes=? WHERE id=?",
+                         (c["to"], c["source_id"]))
+        conn.execute(
+            "INSERT INTO t_audit_log (profile_id, actor, action, target_type, target_id, detail) "
+            "VALUES (?, 'agent', ?, 'source', NULL, ?)",
+            (PROFILE_DEFAULT, TUNE_ACTION,
+             json.dumps({"changes": changes}, ensure_ascii=False)))
+        conn.commit()
+    return {"scanned": len(rows), "speedup": speedup, "slowdown": slowdown,
+            "changes": changes, "dry": dry_run}
 
 
 def main():

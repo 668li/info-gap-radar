@@ -9,13 +9,15 @@ AI 羊毛雷达：每天自动把全网的 AI 羊毛（免费 token/额度/限�
 ## 怎么跑
 
 ```bash
-python -m unittest discover -s tests        # 全绿是任何变更的收工底线（无 pip 依赖，当前 424 项）
-python scripts/radar.py pipeline            # 采集→实体化→评分→核验→act收件箱→心跳
+python -m unittest discover -s tests        # 全绿是任何变更的收工底线（无 pip 依赖，当前 434 项）
+python scripts/radar.py pipeline            # 采集→实体化→评分→核验→act收件箱→间隔自适应→心跳
 python scripts/radar.py doctor              # 体检，CRIT 立即上报
 python scripts/radar.py digest --search     # 🐑 每日全量榜（reports/ 下）
 python scripts/radar.py did N               # ✍️ act 记账：主榜第 N 行真实薅到了（唯一硬指标）
 python scripts/radar.py act-inbox           # ✍️ 解析动作收件箱（data/inbox/act_*.txt 行首 ✅/❌/💾，心跳已自动跑）
 python scripts/radar.py gate-eval           # ⚖️ 闸门校准台：金标注离线重放评测（ADR 0007；--export 先导出、--import 并入标注）
+python scripts/radar.py scan --source-id N --dry-run  # 🔍 试抓单源：真抓→回滚零写入，扩源转正前必做（ADR 0008）
+python scripts/radar.py tune-intervals      # ⏱ 间隔自适应：按 7 天产出调抓取间隔（每日一次；--dry-run 预览）
 ```
 
 前置：Clash 开启 + `RADAR_PROXY=http://127.0.0.1:7897`（被墙源唯一通道）。真库 `data/radar_live.db`（radar.db 是 8 月只读归档）——**一切库连接走 `db.get_connection()`，禁止裸 sqlite3.connect**。
@@ -34,7 +36,7 @@ python scripts/radar.py gate-eval           # ⚖️ 闸门校准台：金标注
 
 ## 当前状态（2026-09-29）
 
-- 已提交 6 个 commit（9523c9b 初始 → 8e67b20 act 破零迭代 → 893ed78 gitignore 修正 → 496e39e 文档同步 → 0326c62 ADR 0007 采纳入册 → 金标注校准台落地），工作树干净。本机 Mimosa 钩子对已核实误报硬闸（2026-09-29 曾三拦 gate_eval.py 的参数派生路径写法），管道提交通道（write-tree→commit-tree）可用但每次需向用户说明
+- 提交史：9523c9b 初始 → 8e67b20 act 破零 → 893ed78 gitignore → 496e39e 文档同步 → 0326c62 ADR 0007 采纳入册 → f0d488a 金标注校准台落地；f0d488a 之后两轮改动见 git log（词表修复轮 R100/P50 + 信源接入内化 ADR 0008）。本机 Mimosa 钩子对已核实误报（存量文件 SSRF/注入类）硬闸拦 agent 提交，管道提交通道（write-tree→commit-tree）可用但每次需向用户说明
 - **act 破零装置已上线**（2026-09-29）：`did N` 短命令 + 动作收件箱双通道；act≥10 条/30 天前 frontier/MAB/explore 冻结（ADR 0006，解冻权在用户）
 - **闸门校准台已上线**（2026-09-29，ADR 0007）：金标注 data/gold.jsonl（162 条）× 离线重放；第一轮基线报告 reports/gate_eval_2026-09-29.md（漏收 3 条=词表缺口，词表修复等用户抽查拍板后数据驱动下一轮）
 - 源面：ACTIVE 123（2026-09-29 扩容 +21：国际厂商第一方页直连可达、竞赛、OpenAI/Google AI 官方博客）；rsshub.app 公共实例 403、盯梢层 JS 页 0 抽取两瓶颈待解

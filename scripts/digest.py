@@ -177,9 +177,17 @@ def _gate_reject(t: dict) -> str | None:
 
 
 def _main_news_reject(t: dict) -> str | None:
-    """该动手席专属体裁闸：新闻电头/股市快讯/政策文不配"动手"（_gate_reject 之外的二道闸）。"""
+    """该动手席专属体裁闸：新闻电头/股市快讯/政策文不配"动手"（_gate_reject 之外的二道闸）。
+
+    2026-09-29 ADR 0007 基线错例（t1505 [快讯]美团 LongCat 实名送 500 万 token 被杀）：
+    标题自带福利领取证据（_WELFARE_HINT_RE 命中）时体裁闸让位——新闻电头与真羊毛
+    可并存；无福利词的快讯/政策文照旧拒。动手资格仍由 _has_action_signal 的
+    路径/估值硬条件把守，词面豁免不放行假路径（2026-09-09 事故口径不变）。
+    """
     title = str(t.get("title") or "")
     if _NEWS_RE.search(title):
+        if _WELFARE_HINT_RE.search(title):
+            return None
         return "新闻/政策体裁（无领取路径，不配该动手）"
     return None
 
@@ -1806,7 +1814,8 @@ def ledger_pool(topics: list[dict], urls: dict[int, str], date_str: str,
         purl = str(t.get("reference_url") or urls.get(t["id"]) or "")
         # 主榜准入（2026-09-28 判决①②）：真 howto+深链，A/B 层同闸——
         # 不满足的条目照常过纯度闸进池，渲染期折叠附录区（保留可见但降级）
-        t["_admitted"] = _ledger_admission(t, purl)
+        # ADR 0008：signal_only 源独供的话题不占主榜席（附录折叠保留可见）
+        t["_admitted"] = _ledger_admission(t, purl) and not t.get("_signal_only")
         if t.get("_tier") == "A":
             # 宪法 §〇.3 出处闸：reference_url 与源关联（raw_item.url）皆无 = 无出处；
             # 2026-09-27 加固：搜索引擎泛首页（无路径的 google.com 等）不算出处
@@ -1820,6 +1829,38 @@ def ledger_pool(topics: list[dict], urls: dict[int, str], date_str: str,
                   "evergreen": n_evergreen, "unsourced": n_unsourced}
 
 
+def signal_only_topic_ids(conn) -> set[int]:
+    """信号源独供的话题 id 集合（ADR 0008 F2）。
+
+    signal_only 源（participation_mode='signal_only'）条目照常采集评分富化，
+    但一个话题若其**全部**证据都来自 signal_only 源（无任何 editorial 源佐证），
+    则不占主榜席——ledger_pool 里 `_admitted` 判负折叠附录。无 rel 记录的话题
+    不受影响（默认 editorial 语义）。"""
+    rows = conn.execute(
+        """
+        SELECT DISTINCT rel.topic_id
+        FROM t_topic_source_rel rel
+        JOIN t_source s ON s.id = rel.source_id
+        WHERE s.deleted = 0 AND s.participation_mode = 'signal_only'
+          AND rel.topic_id NOT IN (
+              SELECT rel2.topic_id
+              FROM t_topic_source_rel rel2
+              JOIN t_source s2 ON s2.id = rel2.source_id
+              WHERE s2.deleted = 0 AND s2.participation_mode <> 'signal_only')
+        """
+    ).fetchall()
+    return {r["topic_id"] for r in rows}
+
+
+def _stamp_signal_only(conn, topics: list[dict]) -> None:
+    """把 signal_only 独供标记挂到 topics 字典上（generate_ledger / ledger_alive_top 共用）。"""
+    sig_ids = signal_only_topic_ids(conn)
+    if sig_ids:
+        for t in topics:
+            if t.get("id") in sig_ids:
+                t["_signal_only"] = True
+
+
 def ledger_alive_top(conn, n: int | None = None) -> list[dict]:
     """当前榜存活条目（非💀）按 _ledger_sort_key 排序取前 n（None=全量）。
 
@@ -1828,6 +1869,7 @@ def ledger_alive_top(conn, n: int | None = None) -> list[dict]:
     排序）。⚠️ 截止已过「可领」的 DB 层迁移（migrate_expired_status）不在此
     做——pipeline 6.6/6 先行，独立调用方需自行保证或容忍陈旧状态。"""
     topics = _visible_topics(conn)
+    _stamp_signal_only(conn, topics)
     urls = _topic_urls(conn)
     pool, _ = ledger_pool(topics, urls, _local_date())
     alive = sorted((t for t in pool if t["_mark"] != "💀"), key=_ledger_sort_key)
@@ -1868,6 +1910,7 @@ def generate_ledger(date_str: str | None = None, search: bool = False,
             import score
             score.run_score(conn)
             topics = _visible_topics(conn)
+        _stamp_signal_only(conn, topics)
         ledger_seen = _load_reported(conn, LEDGER_REPORTED_KEY)
         urls = _topic_urls(conn)
         pool, pstats = ledger_pool(topics, urls, date_str, ledger_seen)

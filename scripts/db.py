@@ -74,6 +74,13 @@ def get_connection(db_path: str | os.PathLike = DEFAULT_DB_PATH) -> sqlite3.Conn
         conn.execute("ALTER TABLE t_source ADD COLUMN verified_fake_count INTEGER NOT NULL DEFAULT 0")
     except sqlite3.OperationalError:
         pass
+    # 信号源（2026-09-29 ADR 0008）：source 参与模式——signal_only 源条目照常采集，
+    # 但其话题无 editorial 源佐证时只折叠附录区作证据，不占主榜席（editorial 默认）。
+    try:
+        conn.execute(
+            "ALTER TABLE t_source ADD COLUMN participation_mode VARCHAR(16) NOT NULL DEFAULT 'editorial'")
+    except sqlite3.OperationalError:
+        pass
     # 抓取水位线表（幂等建表，2026-09-28 W3）——radar.py scan 不跑 init_db，
     # 快速扫路径也要有表；DDL 与 SCHEMA_STATEMENTS 尾部的 WATERMARK_DDL 相同，勿单边修改
     conn.execute(
@@ -214,6 +221,7 @@ SCHEMA_STATEMENTS: list[str] = [
       last_rent_paid TEXT DEFAULT NULL,
       verified_ok_count INTEGER NOT NULL DEFAULT 0,
       verified_fake_count INTEGER NOT NULL DEFAULT 0,
+      participation_mode VARCHAR(16) NOT NULL DEFAULT 'editorial',
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
       updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
       deleted INTEGER NOT NULL DEFAULT 0,

@@ -94,6 +94,10 @@ _AI_ASCII = (
     "openai", "anthropic", "midjourney", "comfyui", "kling", "runway", "sora",
     "qwen", "llama", "mistral", "glm", "kimi", "diffusion", "token", "agent",
     "api", "gpu", "prompt",
+    # 2026-09-29 ADR 0007 基线错例补：MiniMax H3 会员限免（t880）/ Manus cue.im
+    # 限免（r80257）被非AI限免闸误拒——公司/产品名缺席本表（bot 此前只在
+    # WELFARE_RELEVANT，救不了 giveaway 判定）。错例数据驱动，非拍脑袋扩表。
+    "minimax", "manus", "grok", "bot",
 )
 _AI_CJK = (
     "大模型", "人工智能", "机器学习", "深度学习", "智能体", "生成式", "算力",
