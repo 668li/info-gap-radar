@@ -137,6 +137,11 @@ def main():
     p_sh.add_argument("--days", type=int, default=3, help="滚动窗口天数（默认 3）")
     p_shr = sub.add_parser("shadow-report", help="影子层 vs 现行闸门对比报告（spec R08）")
     p_shr.add_argument("--date", default=None, help="run_date（YYYY-MM-DD，默认今天）")
+    p_ge = sub.add_parser("gate-eval", help="金标注校准台：纯度闸离线重放评测（ADR 0007）")
+    p_ge.add_argument("--export", action="store_true",
+                      help="导出行为真值到 data/gold.jsonl，并抽被拒难例到 data/gold_pending.jsonl")
+    p_ge.add_argument("--import", dest="import_labels", action="store_true",
+                      help="把 gold_pending.jsonl 中已标注条目并入 gold.jsonl（按标题去重幂等）")
     p_ver = sub.add_parser("verify", help="真值核验差分回填（spec R10/R11；核验不了传 --unverified）")
     p_ver.add_argument("--topic-id", type=int, required=True)
     p_ver.add_argument("--status", default=None, choices=["可领", "已领完", "信息不足"],
@@ -445,6 +450,38 @@ def main():
         finally:
             conn.close()
         print(f"[radar] 影子对比报告: {path}")
+    elif cmd == "gate-eval":
+        import gate_eval
+        if args.export:
+            db.init_db()  # 幂等：裸 CLI 不依赖 pipeline 先跑
+            conn = db.get_connection()
+            try:
+                st = gate_eval.export(conn)
+            finally:
+                conn.close()
+            print(f"[radar] 金标注导出: gold {st['gold_total']} 条"
+                  f"（行为真值 {st['auto']}，保留人工 {st['kept']}）→ {st['gold_path']}")
+            print(f"[radar] 待标难例: 候选 {st['candidates']} 抽 {st['pending_new']}"
+                  f"（存量已标 {st['pending_total'] - st['pending_new']}）→ {st['pending_path']}")
+        elif args.import_labels:
+            st = gate_eval.import_pending()
+            print(f"[radar] 并入 gold {st['imported']} 条 · 待标剩余 {st['pending_left']}"
+                  f" · gold 总量 {st['gold_total']}")
+        else:
+            db.init_db()
+            conn = db.get_connection()
+            try:
+                res = gate_eval.evaluate(conn)
+            finally:
+                conn.close()
+            m = res["metrics"]
+            print(f"[radar] gate_version={res['version']} · 判定 {m['judged']} 条"
+                  f"（select {m['select_n']} / reject {m['reject_n']} / either {m['either_n']}）")
+            print(f"[radar] precision={gate_eval._fmt_ratio(m['precision'])}"
+                  f" · recall={gate_eval._fmt_ratio(m['recall'])}"
+                  f" · accuracy={gate_eval._fmt_ratio(m['accuracy'])}"
+                  f" · 漏收 {m['fn_n']} / 误放 {m['fp_n']}")
+            print(f"[radar] 校准报告: {res['report_path']}")
     elif cmd == "verify":
         import welfare_enrich
         if args.unverified:

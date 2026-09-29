@@ -264,14 +264,24 @@ def shadow_report(conn, date_str: str | None = None) -> str:
         lines.append("")
     else:
         lines += ["（判据段无条目——当日无新增或未跑 shadow-run）", ""]
-    # ④ 已知样本召回（R-08 验收：闸门漏、影子收的证据必须可复现）
-    lines += ["## ④ 已知样本（前 4 条为无强福利词样本：闸门应漏、影子应收）", "",
+    # ④ 已知样本召回（R-08 验收：闸门漏、影子收的证据必须可复现）。
+    # ADR 0006：优先金标注 gold.jsonl（select→✓ / reject→✗），无金标注回退内置样本。
+    import gate_eval  # 惰性导入（会拖入 digest 全量正则；本函数非 pipeline 热路径）
+    gold = gate_eval.gold_samples()
+    if gold:
+        samples = gold
+        src_note = f"金标注 gold.jsonl {len(gold)} 条（select→✓ reject→✗）"
+    else:
+        samples = KNOWN_SAMPLES
+        src_note = ("内置 KNOWN_SAMPLES（金标注缺失或为空——"
+                    "跑 radar.py gate-eval --export 生成）")
+    lines += [f"## ④ 已知样本召回（来源：{src_note}）", "",
               "| 样本 | is_wool | 现行闸门 | 影子分 | 影子带 |", "|---|---|---|---|---|"]
     q = _seed_query_tokens()
-    sample_titles = [t for t, _ in KNOWN_SAMPLES]
+    sample_titles = [t for t, _ in samples]
     sample_scores = bm25_scores(q, [tokenize(t) for t in sample_titles])
     sample_bands = assign_bands(sample_scores)
-    for (title, is_wool), s, b in zip(KNOWN_SAMPLES, sample_scores, sample_bands):
+    for (title, is_wool), s, b in zip(samples, sample_scores, sample_bands):
         gate = baseline_gate(title, "")
         lines.append(f"| {title[:44]} | {'✓' if is_wool else '✗'} | "
                      f"{'命中' if gate else '漏'} | {s:.2f} | {b} |")

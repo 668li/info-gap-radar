@@ -1,7 +1,7 @@
 # ADR 0007：金标注校准台（gate-eval）——判断器的可重放评测
 
-- 状态：已接受（2026-09-29，AIHOT 对标研究落地；原稿为心跳自动化 agent 起草、编号与 ADR 0006 撞号，同日用户批准采纳并改号 0007。**落地状态：仅本决策成文，`gate-eval` 仪器未实现**）
-- 关联：README §〇 宪法（§〇.3 反幻觉三闸、§〇.4 膨胀出口/兜底判据 §六.1）；ADR 0004（排序判决）、ADR 0005（核验进管线）；`scripts/gate_eval.py`（规划中，未实现）、`scripts/wool_shadow.py`、`scripts/radar.py`
+- 状态：已接受（2026-09-29，AIHOT 对标研究落地；原稿为心跳自动化 agent 起草、编号与 ADR 0006 撞号，同日用户批准采纳并改号 0007。**落地状态：仪器已实现**——`scripts/gate_eval.py` + `radar.py gate-eval` + 影子层④挂钩 + `tests/test_gate_eval.py` 17 项，第一轮基线报告 `reports/gate_eval_2026-09-29.md`；代码待用户提交）
+- 关联：README §〇 宪法（§〇.3 反幻觉三闸、§〇.4 膨胀出口/兜底判据 §六.1）；ADR 0004（排序判决）、ADR 0005（核验进管线）；`scripts/gate_eval.py`（已实现）、`scripts/wool_shadow.py`、`scripts/radar.py`
 - 外部来源：AIHOT（github.com/KKKKhazix/AIHOT）的 gold.jsonl 校准方法学与「提示词版本=内容哈希」
 
 ## 背景（Context）
