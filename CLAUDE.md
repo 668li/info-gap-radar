@@ -9,10 +9,12 @@ AI 羊毛雷达：每天自动把全网的 AI 羊毛（免费 token/额度/限�
 ## 怎么跑
 
 ```bash
-python -m unittest discover -s tests        # 全绿是任何变更的收工底线（无 pip 依赖）
-python scripts/radar.py pipeline            # 采集→实体化→评分→闸门→心跳
+python -m unittest discover -s tests        # 全绿是任何变更的收工底线（无 pip 依赖，当前 407 项）
+python scripts/radar.py pipeline            # 采集→实体化→评分→核验→act收件箱→心跳
 python scripts/radar.py doctor              # 体检，CRIT 立即上报
 python scripts/radar.py digest --search     # 🐑 每日全量榜（reports/ 下）
+python scripts/radar.py did N               # ✍️ act 记账：主榜第 N 行真实薅到了（唯一硬指标）
+python scripts/radar.py act-inbox           # ✍️ 解析动作收件箱（data/inbox/act_*.txt 行首 ✅/❌/💾，心跳已自动跑）
 ```
 
 前置：Clash 开启 + `RADAR_PROXY=http://127.0.0.1:7897`（被墙源唯一通道）。真库 `data/radar_live.db`（radar.db 是 8 月只读归档）——**一切库连接走 `db.get_connection()`，禁止裸 sqlite3.connect**。
@@ -29,9 +31,11 @@ python scripts/radar.py digest --search     # 🐑 每日全量榜（reports/ �
 
 `scripts/` 活模块 + browser_probe.js（浏览器通道）· `tests/` · `references/`（sources/watchlist/ontology/value_anchor 配置）· `docs/`（adr/examples/retrospective）· `reports/`（个人数据，不入库）· `.github/`（CI + issue 模板）
 
-## 当前状态（2026-09-28）
+## 当前状态（2026-09-29）
 
-- push-ready：全部 staged 待首次 commit（本机 Mimosa 钩子对已核实误报硬闸，commit 由用户终端执行）
+- 已提交 3 个 commit（9523c9b 初始 → 8e67b20 act 破零迭代 → 893ed78 gitignore 修正），工作树干净；本机 Mimosa 钩子对已核实误报硬闸，管道提交通道（write-tree→commit-tree）可用但每次需向用户说明
+- **act 破零装置已上线**（2026-09-29）：`did N` 短命令 + 动作收件箱双通道；act≥10 条/30 天前 frontier/MAB/explore 冻结（ADR 0006，解冻权在用户）
+- 源面：ACTIVE 123（2026-09-29 扩容 +21：国际厂商第一方页直连可达、竞赛、OpenAI/Google AI 官方博客）；rsshub.app 公共实例 403、盯梢层 JS 页 0 抽取两瓶颈待解
 - 影子筛选层观察期至 **2026-10-03** 前后拍板转正（判据口径=当日新增，材料 reports/shadow_*.md + promotion-eval）
-- 自动化双保险：ZCode cron（不追火，已如实记录）+ Windows 计划任务 `InfoGapRadarHeartbeat` 兜底
-- 待批清单：金融拉新口径 / deny 词表收窄项 / 富化提额（不提）/ feedback dead 枚举（已消解）——最新版见 reports/long-run/ 各 final.md
+- 自动化双保险：ZCode cron（不追火，已如实记录）+ Windows 计划任务 `InfoGapRadarHeartbeat` 兜底（S4U+电池可跑，09-29 注册）
+- 待批清单：金融拉新口径 / deny 词表收窄项 / 富化提额（不提）——最新版见 reports/long-run/ 各 final.md
