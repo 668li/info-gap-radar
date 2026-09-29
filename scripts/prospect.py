@@ -164,7 +164,15 @@ def plan(conn, limit_tasks: int = 8, include_known: bool = True) -> list[dict]:
     explore 的待办任务，harvest 回填时须用 ingest 的 task_id 参数自动
     complete_task（方向权重反馈）；hypothesis_id 非空表示前沿假设，
     搜索后须用 `radar.py frontier result --id` 回填羊毛产出（ε-greedy 奖励）。
+
+    ADR 0006（2026-09-29 P2）：act 破零前冻结 explore 派单——奖励分母为零时
+    派单只是装饰（实证：任务 58% cancelled、五周零完成）。开关见
+    db.frozen_no_reward；harvest 回填（喂奖励）不受冻结影响。
     """
+    import db
+    if db.frozen_no_reward(conn):
+        print("[prospect] ADR 0006 冻结中（act 破零前不派 explore 任务）")
+        return []
     items: list[dict] = []
     # 假设前沿优先：系统自主生成的搜索假设（去哪找不再依赖用户先知道）
     try:

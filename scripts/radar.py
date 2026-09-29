@@ -94,6 +94,9 @@ def _attach_ingest_to_scenario(conn, args, res) -> None:
 
 
 def main():
+    # 计划任务控制台默认 GBK：CJK/emoji print 直接 UnicodeEncodeError exit=1
+    # （2026-09-28 heartbeat_task.log 首跑事故）；统一 UTF-8 见 db.force_utf8_stdio
+    db.force_utf8_stdio()
     ap = argparse.ArgumentParser(description="info-gap-radar 本地雷达 CLI")
     sub = ap.add_subparsers(dest="cmd")
 
@@ -138,7 +141,8 @@ def main():
     p_ver.add_argument("--topic-id", type=int, required=True)
     p_ver.add_argument("--status", default=None, choices=["可领", "已领完", "信息不足"],
                        help="核验后的福利状态（枚举，防自由文本破坏过滤口径）")
-    p_ver.add_argument("--expiry", default=None, help="核验后的有效期截止")
+    p_ver.add_argument("--expiry", default=None,
+                       help="核验后的有效期截止（ISO YYYY-MM-DD；散文/批注拒收）")
     p_ver.add_argument("--value-cny", type=float, default=None, help="核验后的 ¥ 估值")
     p_ver.add_argument("--howto", default=None, help="核验后的领取路径")
     p_ver.add_argument("--note", default=None, help="核验证据说明（URL/实测要点）")
@@ -291,6 +295,16 @@ def main():
     p_int = sub.add_parser("interactions", help="L0·查看可验证奖励信号统计（每话题/每源的 save/act/dismiss/impression）")
     p_int.add_argument("--top", type=int, default=15)
     p_int.add_argument("--by", default="topic", choices=["topic", "source"])
+
+    # act 破零（2026-09-29 P0）：did N =「今日主榜第 N 行真实薅到了」——
+    # 全量榜时代的 digest --did 是死链（ledger 不写 history、渲染把 topic id
+    # 当序号传），did 独立成命令并固定 main 席位，摩擦降到一条短命令。
+    p_did = sub.add_parser("did", help="L0·记录真实薅到了今日主榜第 N 条（act 最强正信号，N=主榜行号）")
+    p_did.add_argument("n", type=int, help="主榜行号（1-based，见榜单尾部动作卡）")
+    p_did.add_argument("--date", default=None, help="YYYY-MM-DD（默认今天）")
+
+    sub.add_parser("act-inbox",
+                   help="L0·解析动作收件箱（data/inbox/act_*.txt 行首 ✅/❌/💾 幂等落 t_interaction；心跳自动跑）")
 
     p_scn = sub.add_parser("scenario", help="L4·情景推演层：多剧本并行 + 冲突/印证贴标（用户杠杆手册落地）")
     scn_sub = p_scn.add_subparsers(dest="scn_cmd")
@@ -775,12 +789,13 @@ def main():
             if not cands:
                 print(f"[rent] 宽限期 {args.days} 天内，无 ACTIVE 信源需 PAUSE（都还在交租，或从未交租被豁免）。")
             else:
-                print(f"[rent] 宽限期 {args.days} 天：{len(cands)} 个 ACTIVE 信源未交租，候选 PAUSE：")
+                print(f"[rent] 宽限期 {args.days} 天：{len(cands)} 个 ACTIVE 信源入选 PAUSE 候选：")
                 for c in cands:
                     print(f"  #{c['id']} {c['name'][:34]:34} 上次交租={c['last_rent_paid']} 距今{c['age_days']}天 "
-                          f"(ch={c['channel_type']}, prio={c['priority']})")
+                          f"(ch={c['channel_type']}, prio={c['priority']}) {c.get('reason') or ''}")
                 if args.apply:
-                    n = rent_policy.apply_pause(conn, [c["id"] for c in cands])
+                    n = rent_policy.apply_pause(conn, [c["id"] for c in cands],
+                                                reasons={c["id"]: c.get("reason") for c in cands})
                     print(f"[rent] 已 PAUSE {n} 个信源（不删除，可手动复活）。")
                 else:
                     print("[rent] 以上为预览（dry-run）。加 --apply 才真正 PAUSE。")
@@ -810,6 +825,20 @@ def main():
                         print(f"  {r['legacy_id']} {str(r['title'])[:26]:26} imp={r['imp']:>3} save/act={r['pos']:>3} dismiss={r['neg']:>3}")
         finally:
             conn.close()
+    elif cmd == "did":
+        # act 破零（2026-09-29 P0）：短命令记账。N=主榜行号（榜单尾部动作卡）。
+        try:
+            res = digest.record_did("main", args.n, args.date)
+        except ValueError as e:
+            print(f"[radar] did 失败: {e}")
+            return
+        print(f"[radar] 已记录 act：主榜第 {res['n']} 条 #{res['topic_id']}「{(res['title'] or '')[:30]}」"
+              f"（真实薅到了=唯一硬指标 +1）")
+    elif cmd == "act-inbox":
+        import act_inbox
+        s = act_inbox.parse_inbox()
+        print(f"[radar] act 收件箱: 文件 {s['files']} · 标记 {s['marked']} · 新记 {s['recorded']}"
+              f" · 重复跳过 {s['dup_skipped']} · 乱行 {s['bad']}")
     elif cmd == "scenario":
         conn = db.get_connection()
         try:
@@ -888,6 +917,12 @@ def main():
         db.init_db()  # 幂等：裸 CLI 不依赖 pipeline 先跑（pipeline 首步也会建）
         conn = db.get_connection()
         try:
+            # ADR 0006（2026-09-29 P2）：act 破零前冻结生成/计划/播种——result
+            # 回填（喂奖励）与 status（只读）保留。开关见 db.frozen_no_reward。
+            if args.fr_cmd in ("generate", "plan", "seed") and db.frozen_no_reward(conn):
+                print(f"[frontier] ADR 0006 冻结中：act 破零前不{['生成', '派假设', '播种'][['generate', 'plan', 'seed'].index(args.fr_cmd)]}"
+                      "（解冻：act≥10 条/30 天后由用户批准写 adr0006_freeze_no_reward=off）")
+                return
             if args.fr_cmd == "generate":
                 g = frontier.generate(conn)
                 print(f"[frontier] 生成完成: {g}")
@@ -943,6 +978,15 @@ def main():
                 n_cc = migrate.seed_cross_circle_incremental(conn)  # 跨圈层嵌套结构（开放世界）
                 manual.ensure_sentinels(conn)
                 channels.backfill_channel_types(conn)
+                # 截止时间进数据模型（2026-09-28 第八轮）：存量相对词/散文回填 ISO，
+                # 幂等可重跑；失败不阻断（下游状态迁移与渲染均按字段优先）。
+                try:
+                    bres = migrate.backfill_welfare_expiry(conn)
+                    if bres["converted"] or bres["nulled"]:
+                        print(f"[radar] 存量截止回填: 换算 {len(bres['converted'])}"
+                              f" / 置空 {len(bres['nulled'])}")
+                except Exception as e:
+                    print(f"[radar] ⚠️ 存量截止回填跳过: {type(e).__name__}: {e}")
                 print(f"[radar] 信源增量 {n_new} 条；跨圈层信源 {n_cc} 条；哨兵源确保；channel_type 回填")
             print("[radar] === 3/6 采集 ===")
             # limit=0 → 全量采集。此前 limit=132 会把低优先的跨圈层源
@@ -1004,6 +1048,50 @@ def main():
                       f" / 批量命中 {ws.get('batch_hit', 0)} / jina兜底 {ws.get('jina_hit', 0)}")
             except Exception as e:
                 print(f"[radar] ⚠️ 福利富化跳过（不影响主链路）: {type(e).__name__}: {e}")
+            # 截止时间随时间迁移（2026-09-28 第八轮，编号按代码位置对位）：
+            # 把「截止已过的可领」迁「已失效」（DB 层幂等）——放在富化之后、
+            # 心跳之前，富化本轮新写的短时效羊毛即纳入口径。失败不阻断（同上模式）。
+            print("[radar] === 6.6/6 福利截止状态迁移（幂等，失败不阻断）===")
+            try:
+                import welfare_enrich
+                n_expired = welfare_enrich.migrate_expired_status(conn)
+                if n_expired:
+                    print(f"[radar] 截止已过：{n_expired} 条「可领」迁移「已失效」")
+            except Exception as e:
+                print(f"[radar] ⚠️ 过期状态迁移跳过（不影响主链路）: {type(e).__name__}: {e}")
+            # 真值核验进管线（2026-09-28 第九轮，ADR 0005）：当前榜 TopN 实抓核验，
+            # 复用 apply_verification 差分回写——核验闭环（ADR 0003①「核验走 verify
+            # 差分通道」）从手动 CLI 接入自动链路，last_verified_at 覆盖率随每日
+            # 配额爬坡。配额防高频：当日（CN 日界）已核验达上限即停（心跳 8 轮/天
+            # 否则会反复实抓同一批头部条目）。失败不阻断（同富化模式：核验是
+            # 增强层，抓取链抖动不挡主链路）；RADAR_VERIFY_TOPN=0 可整步关闭。
+            print("[radar] === 6.7/6 真值核验（当前榜 TopN 实抓，失败不阻断）===")
+            try:
+                import welfare_enrich
+                v_topn = int(os.environ.get("RADAR_VERIFY_TOPN",
+                                            str(welfare_enrich.VERIFY_TOPN_DEFAULT)))
+                v_quota = int(os.environ.get("RADAR_VERIFY_QUOTA",
+                                             str(welfare_enrich.VERIFY_QUOTA_DEFAULT)))
+                vres = welfare_enrich.run_verification(conn, topn=v_topn, quota=v_quota)
+                vs = vres.get("stats", {})
+                print(f"[radar] 真值核验: 选取 {vs.get('selected', 0)}"
+                      f" / 实证 {vs.get('verified', 0)}（降级 {vs.get('downgraded', 0)}"
+                      f" / 已领完 {vs.get('claimed_out', 0)} / 确认 {vs.get('confirmed', 0)}）"
+                      f" / 抓取失败 {vs.get('fetch_fail', 0)}"
+                      f" / 当日配额 {vs.get('quota_used_after', 0)}/{vs.get('quota', 0)}")
+            except Exception as e:
+                print(f"[radar] ⚠️ 真值核验跳过（不影响主链路）: {type(e).__name__}: {e}")
+            # act 收件箱解析（2026-09-29 P0 act 破零）：用户在 data/inbox/act_*.txt
+            # 行首标 ✅/❌/💾，此处幂等落库 t_interaction（reason 查重，同一行只记
+            # 一次）。失败不阻断（同上模式：act 是记账层，抖动不挡主链路）。
+            print("[radar] === 6.8/6 act 收件箱解析（幂等，失败不阻断）===")
+            try:
+                import act_inbox
+                ist = act_inbox.parse_inbox(conn)
+                print(f"[radar] act 收件箱: 文件 {ist.get('files', 0)} · 新记 {ist.get('recorded', 0)}"
+                      f"（重复跳过 {ist.get('dup_skipped', 0)} / 乱行 {ist.get('bad', 0)}）")
+            except Exception as e:
+                print(f"[radar] ⚠️ act 收件箱解析跳过（不影响主链路）: {type(e).__name__}: {e}")
             # 心跳：doctor/缺勤自检依据（2026-09-04/07/08 三天静默缺勤事故后加）
             db.set_config(conn, doctor.HEARTBEAT_KEY,
                           datetime_now_utc_iso())

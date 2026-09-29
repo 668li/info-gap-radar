@@ -593,7 +593,16 @@ def status(conn) -> dict:
 
 
 def run_pipeline_phase(conn) -> dict:
-    """pipeline 挂载点：生成（纯本地）+ 站点播种（少量网络探测）。"""
+    """pipeline 挂载点：生成（纯本地）+ 站点播种（少量网络探测）。
+
+    ADR 0006（2026-09-29 P2）：act 破零前冻结——奖励分母为零时生成/播种
+    只是装饰（实证：假设 95% 永久 pending）。开关见 db.frozen_no_reward，
+    默认冻结，显式写 adr0006_freeze_no_reward=off 才解冻（用户批准）。
+    """
+    import db
+    if db.frozen_no_reward(conn):
+        print("[frontier] ADR 0006 冻结中（act 破零前不生成/不播种）")
+        return {"frozen": True, "generate": {"total": 0}, "seed": {"checked": 0, "promoted": 0}}
     g = generate(conn)
     s = seed_candidates(conn)
     return {"generate": g, "seed": s}

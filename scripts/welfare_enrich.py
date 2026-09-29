@@ -37,7 +37,7 @@ import sys
 import time
 
 import guards
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 # ---- 路径与二进制（绝对路径，避免依赖 PATH）----
@@ -85,7 +85,7 @@ INTER_POST_GAP = float(os.environ.get("WELFARE_GAP", "3.5"))
 # 写入的真实库（绝不碰 data/radar.db 只读归档）
 DB_PATH = os.environ.get("DB_PATH", str(DEFAULT_DB))
 
-from db import get_connection, PROFILE_DEFAULT  # noqa: E402
+from db import get_connection, PROFILE_DEFAULT, force_utf8_stdio  # noqa: E402
 
 
 # =====================================================================
@@ -309,6 +309,169 @@ def _decide_status(ex: dict) -> str:
     if ex.get("has_claim_path"):
         return "可领"
     return "信息不足"
+
+
+def _write_status(body: str, ex: dict) -> str:
+    """写库口径收口（2026-09-28 判决，ADR 0004）：「可领」只能锚在本轮实抓正文上。
+
+    ai_search 人工口等未经实抓正文的标题/摘要不得直写「可领」——正文为空/缺失
+    一律「信息不足」留待核验。run() 唯一写库点经此闸：正常流里 body 恒来自
+    probe/jina 实抓（抓取失败已 continue），此闸防未来重排把判定挪到抓取之前。"""
+    if not (body or "").strip():
+        return "信息不足"
+    return _decide_status(ex)
+
+
+# =====================================================================
+# 截止时间数据模型（2026-09-28 第八轮）：welfare_expiry 只允许 空 / ISO YYYY-MM-DD
+# 事故背景：覆盖 20/1577（1.27%），5 条「N天」相对词在渲染层永不过期；
+# #1285 核验批注「领取后1年有效（无全局截止，…）」曾被正则误当截止入库，
+# 全库唯一可兑现条目被误杀进💀区。
+# =====================================================================
+
+#: 与 digest.CN_TZ 同口径（富化/迁移基准日）
+CN_TZ = timezone(timedelta(hours=8))
+
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# 相对时长：整串恰为「N天[内|有效|后|为止]」（extract_expiry 相对词形态）
+_REL_DAYS_RE = re.compile(r"(\d+)\s*天(?:内|有效|后|为止)?")
+# 带年绝对日期：2026年9月30日 / 2026/9/30 / 2025年2月（缺日按当月末日，
+# 与旧渲染口径一致；月? 容「2025年2月」无日形态）
+_ABS_YMD_RE = re.compile(
+    r"(\d{4})\s*[年/\-.]\s*(\d{1,2})(?:\s*[月/\-.]\s*(\d{1,2}))?\s*月?\s*日?")
+# 缺年「N月N日」（补基准年）
+_ABS_MD_RE = re.compile(r"(\d{1,2})\s*月\s*(\d{1,2})\s*日?")
+# 短标签前缀（「截止时间：」「过期时间 」「至」…≤8 个非数字，与 extract_expiry 的
+# 关键词前缀同形）；尾缀只容「前/为止」——尾随散文即批注，不猜
+_EXP_LABEL_RE = re.compile(r"^[^0-9]{0,8}")
+_EXP_TAIL_RE = re.compile(r"(?:前|为止)$")
+
+
+def _cn_today() -> date:
+    """富化/状态迁移基准日（CN 时区，与 digest._local_date 同口径）。"""
+    return datetime.now(CN_TZ).date()
+
+
+def is_iso_expiry(value) -> bool:
+    """welfare_expiry 数据模型：非空必须恰为 ISO YYYY-MM-DD（且真实存在）。"""
+    if value is None:
+        return False
+    s = str(value).strip()
+    if not ISO_DATE_RE.match(s):
+        return False
+    try:
+        date.fromisoformat(s[:10])
+    except ValueError:
+        return False
+    return True
+
+
+def ensure_iso_expiry(value) -> str | None:
+    """写入口守卫：只放行 空/None 与 ISO 日期；散文/批注一律 ValueError。
+
+    #1285 复发防线：核验通道（apply_verification）直采人工输入，散文整单拒绝
+    （同 welfare_status 枚举拒绝口径）；富化通道先经 normalize_welfare_expiry
+    归一，归一不了置 NULL 落库——两条路径都产不出非 ISO 值。"""
+    if value is None:
+        return None
+    s = str(value).strip()
+    if not s:
+        return None
+    if not is_iso_expiry(s):
+        raise ValueError(
+            f"welfare_expiry 只允许空或 ISO YYYY-MM-DD，拒绝散文/批注: {s!r}")
+    return s[:10]
+
+
+def _safe_iso(y: int, mo: int, d: int | None) -> str | None:
+    """年月（缺日按当月末日）→ ISO；非法月日（如 1723/48/61）返回 None 不猜。"""
+    if not 1 <= mo <= 12:
+        return None
+    try:
+        if d is None:
+            nxt = date(y + (mo == 12), (mo % 12) + 1, 1)
+            d = (nxt - timedelta(days=1)).day
+        return date(y, mo, d).isoformat()
+    except ValueError:
+        return None
+
+
+def normalize_welfare_expiry(raw, base: date | None) -> str | None:
+    """截止文本 → ISO YYYY-MM-DD（base=观测基准日）；换算不了返回 None，绝不猜。
+
+    - ISO 整串：原样通过（唯一白名单形态）
+    - 相对时长「N天[内|有效|后|为止]」：base + N 天（写入口 base=富化日）
+    - 绝对日期：2026年9月30日 / 2026/9/30 / 9月30日（缺年补 base 年）；缺日按当月末日
+    - 允许 ≤8 字非数字标签前缀与「前/为止」尾缀；余下必须**恰一个**日期 token——
+      尾随散文的批注（#1285「…2026-09-27 官方页核验）」）不猜，返回 None。"""
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    if is_iso_expiry(s):
+        return s[:10]
+    core = s[_EXP_LABEL_RE.match(s).end():].strip()
+    core = _EXP_TAIL_RE.sub("", core).strip()
+    m = _REL_DAYS_RE.fullmatch(core)
+    if m and base is not None:
+        return (base + timedelta(days=int(m.group(1)))).isoformat()
+    m = _ABS_YMD_RE.fullmatch(core)
+    if m:
+        d = int(m.group(3)) if m.group(3) else None
+        return _safe_iso(int(m.group(1)), int(m.group(2)), d)
+    m = _ABS_MD_RE.fullmatch(core)
+    if m and base is not None:
+        return _safe_iso(base.year, int(m.group(1)), int(m.group(2)))
+    return None
+
+
+def _expiry_for_write(raw, base: date) -> str | None:
+    """富化写入前归一：相对词→base+N 绝对日期、散文置 NULL；出口再过 ISO 守卫
+    （双保险：写入层永远产不出非 ISO 值）。"""
+    return ensure_iso_expiry(normalize_welfare_expiry(raw, base))
+
+
+def write_enrichment(conn, tid: int, body: str, ex: dict, status: str) -> None:
+    """富化结果落库（run() 唯一 UPDATE 点，2026-09-28 抽出以便单测写入层）。
+
+    welfare_expiry 经 _expiry_for_write：「3天」→ 富化日+3 的绝对日期、
+    散文置 NULL——相对词/批注不再原样入库；原文证据原样保留在 welfare_struct。"""
+    conn.execute(
+        """
+        UPDATE t_topic SET
+          welfare_raw_body = ?, welfare_howto = ?, welfare_expiry = ?,
+          welfare_status = ?, welfare_struct = ?, welfare_enriched_at = ?
+        WHERE id = ?
+        """,
+        (
+            body, ex["howto"], _expiry_for_write(ex["expiry"], _cn_today()), status,
+            json.dumps(ex, ensure_ascii=False), _now_iso(), tid,
+        ),
+    )
+    conn.commit()
+
+
+def migrate_expired_status(conn, today: str | None = None) -> int:
+    """截止时间随时间迁移（2026-09-28 第八轮，DB 层，幂等）。
+
+    welfare_expiry < 今天 且 welfare_status='可领' → '已失效'：相对词曾让
+    「3天/5天」永不过期、状态滞留「可领」。只动「可领」单一态——信息不足/
+    已领完的口径由渲染层 _welfare_mark 字段优先判定兜底。GLOB 先验 ISO 形态，
+    防存量垃圾值按字典序误比。幂等：重跑零变更。返回迁移条数。"""
+    today = today or _cn_today().isoformat()
+    cur = conn.execute(
+        """
+        UPDATE t_topic SET welfare_status = '已失效'
+        WHERE deleted = 0 AND welfare_status = '可领'
+          AND welfare_expiry IS NOT NULL AND welfare_expiry != ''
+          AND welfare_expiry GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+          AND substr(welfare_expiry, 1, 10) < ?
+        """,
+        (today,),
+    )
+    conn.commit()
+    return cur.rowcount
 
 
 # =====================================================================
@@ -567,6 +730,33 @@ def _log_stats(conn, stats: dict, source_id: int, limit: int) -> None:
     conn.commit()
 
 
+def _obtain_body(conn, tid: int, title: str, ltk: str | None,
+                 cached: dict | None) -> tuple[bool, str, dict | None, str | None]:
+    """run()/run_verification 共用抓取链（2026-09-28 核验进管线时从 run() 抽出）：
+    批量预取缓存 → probe 单帖（挑战首航失败重试 1 次）→ r.jina.ai 公开页兜底。
+    返回 (ok, reason, payload, via)；via ∈ {'batch','probe','jina',None} 供调用方记 stats。
+    """
+    if cached:
+        return True, "", cached, "batch"
+    if ltk:
+        ok, reason, payload = fetch_body(ltk)
+        if not ok:
+            # 挑战偶发首航不放行：重试 1 次（节奏红线间隔照守）
+            time.sleep(INTER_POST_GAP)
+            ok, reason, payload = fetch_body(ltk)
+        if ok:
+            return True, "", payload, "probe"
+    else:
+        reason = "无 linux.do topic_id"
+    # jina 兜底（2026-09-26 富化增强）：公开 URL 匿名中转抓正文；
+    # 跨源条目（V2EX/TG 等无 linux.do topic_id）直接从这里进
+    url = resolve_topic_url(conn, tid)
+    jok, jbody = _jina_fetch(url) if url else (False, "无出处 URL")
+    if jok:
+        return True, "", {"body": jbody, "title": title}, "jina"
+    return False, f"{reason}; {jbody}", None, None
+
+
 def run(source_id: int, limit: int, dry_run: bool) -> dict:
     conn = get_connection(DB_PATH)
     stats = {"total": 0, "ok": 0, "fail": 0, "hit": 0, "claimed_out": 0,
@@ -595,27 +785,11 @@ def run(source_id: int, limit: int, dry_run: bool) -> dict:
 
             ltk = ltk_map.get(tid)
             cached = bodies.get(ltk) if ltk else None
-            if cached:
-                ok, reason, payload = True, "", {"body": cached["body"], "title": cached["title"]}
+            ok, reason, payload, via = _obtain_body(conn, tid, title, ltk, cached)
+            if via == "batch":
                 stats["batch_hit"] += 1
-            elif ltk:
-                ok, reason, payload = fetch_body(ltk)
-                if not ok:
-                    # 挑战偶发首航不放行：重试 1 次（节奏红线间隔照守）
-                    time.sleep(INTER_POST_GAP)
-                    ok, reason, payload = fetch_body(ltk)
-            else:
-                ok, reason, payload = False, "无 linux.do topic_id", None
-            if not ok:
-                # jina 兜底（2026-09-26 富化增强）：公开 URL 匿名中转抓正文；
-                # 跨源条目（V2EX/TG 等无 linux.do topic_id）直接从这里进
-                url = resolve_topic_url(conn, tid)
-                jok, jbody = _jina_fetch(url) if url else (False, "无出处 URL")
-                if jok:
-                    ok, reason, payload = True, "", {"body": jbody, "title": title}
-                    stats["jina_hit"] = stats.get("jina_hit", 0) + 1
-                else:
-                    reason = f"{reason}; {jbody}"
+            if via == "jina":
+                stats["jina_hit"] = stats.get("jina_hit", 0) + 1
             if not ok:
                 stats["fail"] += 1
                 stats["jina_fail"] = stats.get("jina_fail", 0) + 1
@@ -642,20 +816,8 @@ def run(source_id: int, limit: int, dry_run: bool) -> dict:
                 stats["claimed_out"] += 1
 
             if not dry_run:
-                status = _decide_status(ex)
-                conn.execute(
-                    """
-                    UPDATE t_topic SET
-                      welfare_raw_body = ?, welfare_howto = ?, welfare_expiry = ?,
-                      welfare_status = ?, welfare_struct = ?, welfare_enriched_at = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        body, ex["howto"], ex["expiry"], status,
-                        json.dumps(ex, ensure_ascii=False), _now_iso(), tid,
-                    ),
-                )
-                conn.commit()
+                status = _write_status(body, ex)
+                write_enrichment(conn, tid, body, ex, status)
                 print(f"  ✓ 已写库 status={status}")
             else:
                 print("  (dry-run 不写库)")
@@ -686,6 +848,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    force_utf8_stdio()  # GBK 控制台直跑兜底：CJK/✓ print 不崩（2026-09-28 首跑事故）
     ap = build_arg_parser()
     args = ap.parse_args(argv)
 
@@ -707,7 +870,8 @@ VERIFY_STATUS_ENUM = ("可领", "已领完", "信息不足")  # 与 extract_welf
 
 
 def apply_verification(conn, topic_id: int, observed: dict | None,
-                       note: str | None = None) -> dict:
+                       note: str | None = None, *,
+                       feed_flywheel: bool = True) -> dict:
     """真值核验差分回填：agent 外部实地核验后，与存储值逐字段对比，变化才写库。
 
     spec R10/R11 契约：
@@ -717,8 +881,13 @@ def apply_verification(conn, topic_id: int, observed: dict | None,
       无变化只更新 last_verified_at（核验动作本身即真值锚）。
     - 结论同时走 feedback_engine.apply_feedback 映射入库（审查 P1-1：核验结论
       必须进反馈飞轮，触发信源提权/降权/条目沉底），feedback 枚举用引擎接受的中文值。
+    - feed_flywheel=False（2026-09-28 核验进管线，ADR 0005）：跳过飞轮映射——
+      自动管线的「信息不足」只降级不沉底（飞轮对负反馈会把条目置「已失效」，
+      那是人工核验的证据等级才配的判决）；手动 CLI 默认 True 行为不变。
     - welfare_status 只接受 VERIFY_STATUS_ENUM 枚举；非法值拒绝（防自由文本破坏
       select_welfare_topics 的 '%失效%' 过滤口径）。
+    - welfare_expiry 只接受空/ISO YYYY-MM-DD（ensure_iso_expiry 守卫）；散文/批注
+      整单拒绝不写库（防 #1285 复发：核验批注曾被正则误当截止）。
     返回 {"ok", "changed", "unverified", "feedback"}。
     """
     row = conn.execute(
@@ -754,6 +923,14 @@ def apply_verification(conn, topic_id: int, observed: dict | None,
                 v = float(v)
             except (TypeError, ValueError):
                 continue
+        if f == "welfare_expiry":
+            # 写入守卫（2026-09-28 第八轮）：核验通道与富化同规，只收空/ISO——
+            # 散文/批注（#1285 形态）整单拒绝，同 welfare_status 枚举拒绝口径
+            try:
+                v = ensure_iso_expiry(v)
+            except ValueError as e:
+                return {"ok": False, "changed": [], "unverified": False,
+                        "feedback": None, "reason": str(e)}
         if v != row[f]:
             conn.execute(f"UPDATE t_topic SET {f} = ? WHERE id = ?", (v, topic_id))
             changed.append(f)
@@ -780,7 +957,7 @@ def apply_verification(conn, topic_id: int, observed: dict | None,
     elif status == "信息不足":
         feedback_val = "无关"
     fb_result = None
-    if feedback_val:
+    if feedback_val and feed_flywheel:
         import feedback_engine
         try:
             fb_result = feedback_engine.apply_feedback(conn, topic_id, feedback_val,
@@ -790,6 +967,199 @@ def apply_verification(conn, topic_id: int, observed: dict | None,
 
     conn.commit()
     return {"ok": True, "changed": changed, "unverified": False, "feedback": feedback_val}
+
+
+def bump_source_verify_counts(conn, topic_id: int, outcome: str) -> None:
+    """核验反哺（2026-09-29 P1）：把单条核验结论记到条目全部关联源头上。
+
+    outcome ∈ {"ok", "fake"}：确认/已领完 = 声明属实（活动真实存在过）→ ok；
+    降级「信息不足」= 声明无法证实（假可领）→ fake。抓取失败/回写被拒不调用
+    本函数（不误杀）。rent_policy 据 verified_fake_count 提前 PAUSE 假羊毛源
+    ——验证不对称（生产可自动化、识别假源只能靠真值回流）的采集端补偿。
+    """
+    if outcome not in ("ok", "fake"):
+        return
+    conn.execute(
+        """UPDATE t_source SET
+             verified_ok_count = verified_ok_count + ?,
+             verified_fake_count = verified_fake_count + ?
+           WHERE id IN (SELECT source_id FROM t_topic_source_rel WHERE topic_id=?)""",
+        (1 if outcome == "ok" else 0, 1 if outcome == "fake" else 0, topic_id),
+    )
+
+
+# ============ 真值核验进管线（2026-09-28，ADR 0005）============
+# apply_verification 此前只挂 radar.py verify 手动 CLI——final.md「核验闭环才是
+# 语义的最后防线」一直没接进自动链路（last_verified_at 覆盖 12/1577=0.76%，
+# 近 30 天推送 367 条仅 3 条被核验）。本节把核验挂进 pipeline：选当前榜 TopN
+# 逐条实抓核验（复用 run() 同款抓取链），差分回写 last_verified_at/status/expiry/howto。
+
+#: 核验新鲜窗（天）：窗内 =「已核验且新鲜」——排序加权（digest._VERIFY_FRESH_DAYS
+#: 同口径，两处各留一份避免模块环，测试锁定相等）且不重复消耗当日配额
+VERIFY_FRESH_DAYS = 7
+VERIFY_TOPN_DEFAULT = 10    # 每轮核验当前榜头部条数（radar pipeline 用 RADAR_VERIFY_TOPN 覆盖）
+VERIFY_QUOTA_DEFAULT = 12   # 每日核验配额（radar pipeline 用 RADAR_VERIFY_QUOTA 覆盖）
+
+
+def _verify_used_today(conn) -> int:
+    """当日（CN 日界）已用核验配额：t_audit_log 的 verify_diff/verify_unverified 计数。
+
+    手动 verify CLI 的留痕同口径计入（共享日预算，宁紧勿松——宪法 §〇.5：
+    不对外部端点高频请求）。created_at 库默认带毫秒+Z，截断串用无时区前缀比较
+    恰好覆盖当天全部时刻。"""
+    day_start = datetime.now(CN_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    cutoff = day_start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM t_audit_log "
+        "WHERE action IN ('verify_diff', 'verify_unverified') "
+        "AND target_type = 'topic' AND created_at >= ?",
+        (cutoff,),
+    ).fetchone()
+    return int(row["n"])
+
+
+def _observe_from_body(body: str) -> dict:
+    """实抓正文 → apply_verification 的 observed dict。
+
+    状态走 _write_status 同款三态闸（已领完 > 可领[窄口径领取路径] > 信息不足，
+    ADR 0004 写入口径）；截止经 _expiry_for_write 归一（ISO 或 None——None 不进
+    observed，差分跳过），apply_verification 内 ensure_iso_expiry 二次守卫双保险。"""
+    ex = extract_welfare(body)
+    observed: dict = {"welfare_status": _write_status(body, ex),
+                      "welfare_howto": ex["howto"]}
+    iso_exp = _expiry_for_write(ex["expiry"], _cn_today())
+    if iso_exp:
+        observed["welfare_expiry"] = iso_exp
+    return observed
+
+
+def run_verification(conn, topn: int = VERIFY_TOPN_DEFAULT,
+                     quota: int = VERIFY_QUOTA_DEFAULT,
+                     dry_run: bool = False) -> dict:
+    """核验步主流程（pipeline 6.7/6 挂载点）：当前榜 TopN 逐条实抓核验。
+
+    选取：digest 榜单池同闸同序（digest.ledger_alive_top）取存活头部按序扫描，
+    last_verified_at 落在 VERIFY_FRESH_DAYS 窗内的跳过（新鲜真值锚不重复消耗
+    配额，配额让给未核验/超窗条目），凑满 topn 即止。
+    配额：当日已核验（_verify_used_today）达 quota 即停——心跳 8 轮/天，不设
+    配额会把核验做成对头部条目的高频抓取。
+    回写（复用 apply_verification 差分）：
+    - 实抓成功 → last_verified_at=now + status/expiry/howto 差分回写；
+      「信息不足」降级 feed_flywheel=False（自动抽取证据弱于人工核验，只降级
+      不触发飞轮负反馈沉底——不误杀）；「已领完」死证如山，仍走飞轮沉底。
+    - 核验失败（抓取链全兜底仍失败）→ {"unverified": True} 仅留痕，不动任何
+      字段（不误杀），下轮心跳可重试。
+    返回 {"stats": {...}, "results": [...]}；stats 另落 t_audit_log
+    （action=auto_verify_stats，失败率可跨轮对比，同 _log_stats 惯例）。"""
+    import digest  # 榜单池/排序在 digest（digest 顶层依赖较重，惰性导入）
+
+    stats = {"candidates": 0, "selected": 0, "skipped_fresh": 0, "verified": 0,
+             "downgraded": 0, "claimed_out": 0, "confirmed": 0, "unchanged": 0,
+             "fetch_fail": 0, "rejected": 0, "quota": quota,
+             "quota_used_before": 0}
+    results: list[dict] = []
+    used = _verify_used_today(conn)
+    stats["quota_used_before"] = used
+    budget = max(0, quota - used)
+    if budget == 0:
+        print(f"[welfare_verify] 当日配额已用尽（{used}/{quota}），本轮跳过")
+    alive = digest.ledger_alive_top(conn) if budget else []
+    stats["candidates"] = len(alive)
+
+    fresh_cut = datetime.now(timezone.utc).timestamp() - VERIFY_FRESH_DAYS * 86400
+    picked: list[dict] = []
+    for t in alive:
+        if len(picked) >= topn:
+            break
+        vts = digest._verified_ts(t)
+        if vts > fresh_cut:
+            stats["skipped_fresh"] += 1
+            continue
+        picked.append(t)
+    stats["selected"] = len(picked)
+    if picked:
+        print(f"[welfare_verify] 候选 {len(alive)} 条（榜上存活），选取 {len(picked)}"
+              f"（跳过窗内已核验 {stats['skipped_fresh']}）· 配额余量 {budget}")
+
+    # 批量预取（P1-A 同款）：一次浏览器会话抓全部 linux.do 候选正文
+    ltk_map: dict[int, str] = {}
+    for t in picked:
+        ltk = resolve_topic_id(conn, t["id"])
+        if ltk:
+            ltk_map[t["id"]] = ltk
+    bodies = fetch_bodies(list(dict.fromkeys(ltk_map.values()))) if ltk_map else {}
+
+    for i, t in enumerate(picked):
+        if budget <= 0:
+            print(f"[welfare_verify] 配额用尽，剩余 {len(picked) - i} 条本轮不核验")
+            break
+        tid = t["id"]
+        title = t["title"] or ""
+        print(f"\n--- [verify {i+1}/{len(picked)}] topic {tid} | {title[:40]}")
+        ltk = ltk_map.get(tid)
+        cached = bodies.get(ltk) if ltk else None
+        ok, reason, payload, via = _obtain_body(conn, tid, title, ltk, cached)
+        if not ok:
+            # 核验失败：仅留痕不写库（不误杀），下轮心跳可重试
+            stats["fetch_fail"] += 1
+            budget -= 1
+            print(f"  ✗ 抓取失败: {reason}（留痕不写库）")
+            results.append({"topic_id": tid, "ok": False, "reason": reason})
+            if not dry_run:
+                apply_verification(conn, tid, {"unverified": True},
+                                   note=f"auto-verify: 抓取失败 {reason}")
+            time.sleep(INTER_POST_GAP)
+            continue
+        body = (payload.get("body") or "").strip()
+        observed = _observe_from_body(body)
+        status = observed.get("welfare_status")
+        note = (f"auto-verify via={via}: 状态={status} "
+                f"截止={observed.get('welfare_expiry') or '—'}")
+        if dry_run:
+            print(f"  (dry-run 不写库) observed={observed}")
+            results.append({"topic_id": tid, "ok": True, "observed": observed})
+            continue
+        res = apply_verification(conn, tid, observed, note=note,
+                                 feed_flywheel=(status != "信息不足"))
+        budget -= 1
+        if not res.get("ok"):
+            stats["rejected"] += 1
+            print(f"  ⚠️ 回写被拒: {res.get('reason')}")
+            results.append({"topic_id": tid, "ok": False, "reason": res.get("reason")})
+            continue
+        stats["verified"] += 1
+        changed = res.get("changed") or []
+        # 核验反哺（2026-09-29 P1）：结论记到源头上。确认/已领完=声明属实→ok；
+        # 降级=声明无法证实→fake；正文无信号（status=None）不计数；抓取失败/
+        # 回写被拒在上方已 continue，天然不误杀。
+        try:
+            if status == "信息不足":
+                bump_source_verify_counts(conn, tid, "fake")
+            elif status in ("可领", "已领完"):
+                bump_source_verify_counts(conn, tid, "ok")
+        except Exception as exc:
+            print(f"  ⚠️ 源核验计数更新失败: {type(exc).__name__}: {exc}")
+        if status == "信息不足" and "welfare_status" in changed:
+            stats["downgraded"] += 1
+        elif status == "已领完":
+            stats["claimed_out"] += 1
+        elif status == "可领":
+            stats["confirmed"] += 1
+        if not changed:
+            stats["unchanged"] += 1
+        print(f"  ✓ 已核验 status={status} changed={changed} feedback={res.get('feedback')}")
+        results.append({"topic_id": tid, "ok": True, "changed": changed,
+                        "status": status, "feedback": res.get("feedback")})
+        time.sleep(INTER_POST_GAP)
+
+    stats["quota_used_after"] = _verify_used_today(conn) if not dry_run else used
+    if not dry_run:
+        conn.execute(
+            "INSERT INTO t_audit_log (profile_id, actor, action, target_type, target_id, detail)"
+            " VALUES (?, 'agent', 'auto_verify_stats', 'pipeline', 'auto_verify', ?)",
+            (PROFILE_DEFAULT, json.dumps(stats, ensure_ascii=False)))
+        conn.commit()
+    return {"stats": stats, "results": results}
 
 
 if __name__ == "__main__":

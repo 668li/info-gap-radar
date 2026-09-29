@@ -1,9 +1,9 @@
 """
 info-gap-radar · 评分引擎（羊毛价值分，2026-09-25 铁律版）
 
-唯一排序口径（README §三）：¥估值 > 有领取路径 > 已富化 > 截止近 > 综合分。
-前四层是字典序，由 digest._ledger_sort_key 落实；本模块只生产其中的"综合分"
-（价值/紧迫/便利三维加权和，1-5）与 ¥ 估值锚（value_est → t_topic.est_value_cny）。
+唯一排序口径（README §三，2026-09-28 ADR 0004 重修）：源层级 > 截止近 > 新鲜度，
+由 digest._ledger_sort_key 落实；est_value 退出排序、只作展示。本模块生产配套的
+"综合分"（价值/紧迫/便利三维加权和，1-5）与 ¥ 估值锚（value_est → t_topic.est_value_cny）。
 
 三维量化（零依赖、可解释启发式）：
   - 价值(value)        : 信息差强度 = 信源获取成本稀缺度（_SOURCE_SCARCITY：L2-L4 过墙/

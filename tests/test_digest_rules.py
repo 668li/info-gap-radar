@@ -12,7 +12,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -231,13 +231,13 @@ class TestWelfareMarkTitleSink(unittest.TestCase):
         self.assertEqual(digest._welfare_mark(t, self.TODAY), "💀")
 
 
-class TestWelfareMarkCnExpiry(unittest.TestCase):
-    """中文日期失效判定（2026-09-27 第五轮 TDD）：_welfare_mark 原只认
-    %Y-%m-%d，「截止至2025年2月」等中文格式 strptime 失败被静默放行，
-    过期条目带 ✅ 继续置顶（#1285 事故）。规则：
-    - 年月日/年月/斜杠格式 → 解析比对，缺日按当月末日；
-    - 缺年（「9月6日」）→ 补当年——已过即沉底，未过按今年算；
-    - 完全不可解析（「随时」）→ 维持原三态，不误杀。
+class TestWelfareMarkFieldFirstExpiry(unittest.TestCase):
+    """截止字段优先口径（2026-09-28 第八轮）：welfare_expiry 非空即 ISO——
+    写入口过 welfare_enrich.ensure_iso_expiry 守卫（相对词换算富化日+N、散文置
+    NULL），存量由 migrate.backfill_welfare_expiry 回填。渲染期只认 ISO、不再对
+    散文做正则猜测：#1285 事故即核验批注「领取后1年有效（无全局截止，2026-09-27
+    官方页核验）」被正则抠出日期，全库唯一可兑现条目被误杀进💀区。
+    （取代第五轮的中文散文渲染期解析——转换前移到写入/回填层。）
     """
 
     TODAY = "2026-09-27"
@@ -246,29 +246,26 @@ class TestWelfareMarkCnExpiry(unittest.TestCase):
         return {"title": "正常标题", "title_zh": None,
                 "welfare_status": "可领", "welfare_expiry": expiry}
 
-    def test_cn_year_month_past_sinks(self):
-        # #1285 真实存储格式：年月无日 → 按当月末日，2025-02-28 < today
-        self.assertEqual(digest._welfare_mark(self._t("截止至2025年2月"), self.TODAY), "💀")
+    def test_iso_past_sinks(self):
+        self.assertEqual(digest._welfare_mark(self._t("2026-09-01"), self.TODAY), "💀")
 
-    def test_cn_full_date_past_sinks(self):
-        self.assertEqual(digest._welfare_mark(self._t("2026年9月1日"), self.TODAY), "💀")
+    def test_iso_future_kept(self):
+        self.assertEqual(digest._welfare_mark(self._t("2026-09-30"), self.TODAY), "✅")
 
-    def test_slash_date_future_kept(self):
-        self.assertEqual(digest._welfare_mark(self._t("至2026/9/30"), self.TODAY), "✅")
+    def test_prose_expiry_never_date_sunk(self):
+        # 散文/批注一律不判过期——#1285：批注内嵌日期不得再触发💀
+        for raw in ("截止至2025年2月", "2026年9月1日", "至2026/9/30",
+                    "过期时间 9月6日", "3天", "随时可领",
+                    "领取后1年有效（无全局截止，2026-09-27 官方页核验）"):
+            self.assertEqual(digest._welfare_mark(self._t(raw), self.TODAY), "✅",
+                             f"非 ISO 值不得被判死: {raw!r}")
 
-    def test_slash_date_past_sinks(self):
-        self.assertEqual(digest._welfare_mark(self._t("2026/09/01"), self.TODAY), "💀")
-
-    def test_missing_year_passed_sinks(self):
-        # 缺年补当年：9月6日 已过 → 沉底（#149「过期时间 9月6日」真实格式）
-        self.assertEqual(digest._welfare_mark(self._t("过期时间 9月6日"), self.TODAY), "💀")
-
-    def test_missing_year_future_kept(self):
-        self.assertEqual(digest._welfare_mark(self._t("12月31日"), self.TODAY), "✅")
-
-    def test_unparseable_unchanged_no_crash(self):
-        self.assertEqual(digest._welfare_mark(self._t("随时可领"), self.TODAY), "✅")
-        self.assertEqual(digest._welfare_mark(self._t("长期有效"), self.TODAY), "✅")
+    def test_parse_iso_expiry_strict(self):
+        self.assertEqual(digest._parse_iso_expiry("2026-09-30"), date(2026, 9, 30))
+        self.assertEqual(digest._parse_iso_expiry("2026-09-30T08:00:00Z"),
+                         date(2026, 9, 30))
+        for raw in ("9天", "截止至2025年2月", "2026/9/30", "随时可领", "", None):
+            self.assertIsNone(digest._parse_iso_expiry(raw), f"不猜: {raw!r}")
 
 
 class TestProvenanceUrlGate(unittest.TestCase):

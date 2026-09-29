@@ -25,7 +25,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from db import init_db, get_connection, PROFILE_DEFAULT  # noqa: E402
+import db
+from db import init_db, get_connection, set_config, PROFILE_DEFAULT  # noqa: E402
 import frontier  # noqa: E402
 import prospect  # noqa: E402
 
@@ -53,6 +54,9 @@ class TestGenerate(unittest.TestCase):
         self.path = tempfile.mktemp(suffix=".db")
         init_db(self.path)
         self.conn = get_connection(self.path)
+        # ADR 0006（2026-09-29 P2）：默认冻结会短路 plan/pipeline——本文件测的是
+        # 派单/生成机制语义，须显式解冻；冻结语义由 test_freeze_gate.py 锁定。
+        set_config(self.conn, db.FREEZE_NO_REWARD_KEY, "off")
 
     def tearDown(self):
         self.conn.close()
@@ -313,6 +317,8 @@ class TestProspectIntegration(unittest.TestCase):
         self.path = tempfile.mktemp(suffix=".db")
         init_db(self.path)
         self.conn = get_connection(self.path)
+        # ADR 0006：本类测派单机制语义，须显式解冻（冻结语义由 test_freeze_gate 锁定）
+        set_config(self.conn, db.FREEZE_NO_REWARD_KEY, "off")
 
     def tearDown(self):
         self.conn.close()

@@ -9,7 +9,10 @@
 #   radar_heartbeat date != today AND hour >= 8  ->  DAILY MAIN RUN
 #       pipeline -> doctor -> enrich-welfare(cross-source, 30) -> digest --search
 #   otherwise                                    ->  QUICK SCAN
-#       scan --respect-interval -> enrich-welfare(cross-source, 15)
+#       scan --respect-interval -> enrich-welfare(cross-source, 15) -> act-inbox
+#   (act-inbox, 2026-09-29 P0: parse data/inbox/act_*.txt markers into
+#    t_interaction every 3h so a mark costs one emoji, not a CLI session;
+#    the main run already covers it inside pipeline step 6.8)
 #
 # Log: reports/heartbeat_task.log (personal data, git-ignored)
 
@@ -56,5 +59,6 @@ else {
     Log "--- QUICK SCAN start ---"
     Run-Step "scan" @("scripts\radar.py", "scan", "--respect-interval") 1 | Out-Null
     Run-Step "enrich" @("scripts\radar.py", "enrich-welfare", "--limit", "15") 1 | Out-Null
+    Run-Step "act-inbox" @("scripts\radar.py", "act-inbox") 1 | Out-Null
     Log "--- QUICK SCAN end ---"
 }

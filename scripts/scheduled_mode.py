@@ -10,8 +10,9 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from db import get_connection  # noqa: E402
+from db import get_connection, force_utf8_stdio  # noqa: E402
 
+force_utf8_stdio()  # 计划任务 GBK 控制台兜底：print 非 ASCII 不崩（2026-09-28）
 conn = get_connection()
 row = conn.execute(
     "SELECT config_value FROM t_runtime_config WHERE config_key='radar_heartbeat'"

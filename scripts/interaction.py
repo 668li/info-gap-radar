@@ -48,16 +48,24 @@ def _resolve(conn, ref) -> tuple[int | None, str | None]:
             return t["id"], t["legacy_id"]
     except Exception:
         pass
-    # 2) 原始条目 id（支持 i1234 / 1234 形式）
+    # 2) 原始条目 id（支持 i1234 / 1234 形式）——经 t_topic_source_rel 反查话题。
+    #    注意 t_raw_item 无 topic_id 列（话题关联只在关系表）：旧实现按不存在的
+    #    列查询必然 OperationalError——act 链路第 4 处断链，2026-09-29 P0 修复。
     try:
         rid = int(str(ref).lstrip("iI"))
     except (TypeError, ValueError):
         return None, None
-    row = conn.execute(
-        "SELECT id, topic_id FROM t_raw_item WHERE id=?", (rid,)
-    ).fetchone()
+    try:
+        row = conn.execute(
+            """SELECT r.topic_id FROM t_topic_source_rel r
+               WHERE r.raw_item_id=? AND r.topic_id IS NOT NULL
+               ORDER BY r.topic_id LIMIT 1""",
+            (rid,),
+        ).fetchone()
+    except sqlite3.Error:
+        return None, None
     if row:
-        return row["topic_id"], f"i{row['id']}"
+        return row["topic_id"], f"i{rid}"
     return None, None
 
 
@@ -69,9 +77,9 @@ def record_event(conn, ref, event_type: str, reason: str | None = None) -> dict:
     if tid is None and legacy is None:
         raise ValueError(f"无法解析引用: {ref}（支持 t062 / topic_id / raw_item_id）")
     conn.execute(
-        """INSERT INTO t_interaction (profile_id, topic_id, legacy_item_id, event_type)
-           VALUES (?,?,?,?)""",
-        (PROFILE_DEFAULT, tid, legacy, event_type),
+        """INSERT INTO t_interaction (profile_id, topic_id, legacy_item_id, event_type, reason)
+           VALUES (?,?,?,?,?)""",
+        (PROFILE_DEFAULT, tid, legacy, event_type, reason),
     )
     conn.commit()
     return {"topic_id": tid, "legacy_item_id": legacy, "event": event_type}

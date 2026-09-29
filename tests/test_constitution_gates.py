@@ -2,10 +2,10 @@
 tests/test_constitution_gates.py — 宪法 §〇.3 反幻觉三闸回归（2026-09-25）
 
 覆盖：
-  - doctor 产出质量（从未产榜 HINT / 24h 断供 CRIT / 连续 3 产榜日 alive=0 空转 CRIT / 正常 OK）
-  - doctor 反馈闭环（30 天 0 反馈 0 act = 断链 WARN；有反馈 = OK）
+  - doctor 产出质量（从未产榜 HINT / 24h 断供 INFO / 连续 3 产榜日 alive=0 INFO / 正常 OK——2026-09-28 判决：仪器待重设计，不判产品失败）
+  - doctor 反馈闭环（30 天 0 反馈 0 act = WARN，措辞=仪器待重设计；有反馈 = OK）
   - value_est 估值锚（references/value_anchor.json 唯一落点加载 + anchor_info + 折算数学）
-  - digest 出处闸（无出处 A 层排序估值置零）与榜单渲染（估¥ 前缀/--did 短码/反馈模板/无出处汇总）
+  - digest 榜单排序（ADR 0004：est 高分不再置顶、截止近/新鲜度生效）与渲染（估¥ 前缀/--did 短码/反馈模板/无出处汇总）
 
 零依赖：仅标准库 unittest；DB 用临时库，绝不碰 radar_live.db；不发起真实网络请求。
 """
@@ -69,16 +69,20 @@ class DoctorOutputQuality(_TempDbCase):
         checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
         self.assertEqual(_levels(checks)["产出质量"], doctor.OK)
 
-    def test_stale_ledger_crit(self):
+    def test_stale_ledger_info(self):
+        # 2026-09-28 判决（ADR 0004）：24h 断供是度量仪器待重设计，降 INFO 不进退出码
         self._ledger(datetime.now(timezone.utc) - timedelta(hours=30), alive=5)
         checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
-        self.assertEqual(_levels(checks)["产出质量"], doctor.CRIT)
+        self.assertEqual(_levels(checks)["产出质量"], doctor.INFO)
 
-    def test_three_blank_days_crit(self):
+    def test_three_blank_days_info(self):
+        # 连续留白同理降 INFO：留白 ≠ 产品失败
         now = datetime.now(timezone.utc)
         self._backfill([(now - timedelta(days=i, hours=1), 0) for i in range(3)])
         checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
-        self.assertEqual(_levels(checks)["产出质量"], doctor.CRIT)
+        self.assertEqual(_levels(checks)["产出质量"], doctor.INFO)
+        self.assertIn("仪器待重设计", next(
+            c["msg"] for c in checks if c["name"] == "产出质量"))
 
     def test_blank_then_alive_ok(self):
         now = datetime.now(timezone.utc)
@@ -165,10 +169,50 @@ class LedgerProvenanceGate(unittest.TestCase):
         t.update(kw)
         return t
 
-    def test_unsourced_a_value_zeroed_in_sort(self):
-        self.assertEqual(digest._ledger_sort_key(self._t())[0], 0)
-        self.assertEqual(
-            digest._ledger_sort_key(self._t(_has_provenance=True))[0], -300.0)
+    def test_est_high_score_no_longer_tops(self):
+        # ADR 0004：est_value 退出排序——¥105900 幻觉估值不得再压过截止近的条目
+        whale = self._t(est_value_cny=105900.0, welfare_expiry=None,
+                        created_at="2026-09-01T00:00:00.000000Z")
+        small = self._t(est_value_cny=3.0, welfare_expiry="2026-09-30",
+                        created_at="2026-09-20T00:00:00.000000Z")
+        ranked = sorted([whale, small], key=digest._ledger_sort_key)
+        self.assertIs(ranked[0], small)
+
+    def test_expiry_proximity_first(self):
+        # 截止近优先：未过期且日期越近越前；无截止/解析不了排其后
+        sooner = self._t(welfare_expiry="2026-09-30", est_value_cny=None,
+                         created_at="2026-09-28T00:00:00.000000Z")
+        later = self._t(welfare_expiry="2026-12-31", est_value_cny=None,
+                        created_at="2026-09-28T00:00:00.000000Z")
+        none = self._t(welfare_expiry=None, created_at="2026-09-28T00:00:00.000000Z")
+        ranked = sorted([later, none, sooner], key=digest._ledger_sort_key)
+        self.assertIs(ranked[0], sooner)
+        self.assertIs(ranked[1], later)
+        self.assertIs(ranked[2], none)
+
+    def test_relative_expiry_no_proximity_rank(self):
+        # 「N天」相对词不猜日期（不误杀）——失去截止近资格，与无截止同组
+        # （键位 2=截止键：2026-09-28 核验进管线后在 1 位插入了核验权重键）
+        rel = self._t(welfare_expiry="9天", created_at="2026-09-28T00:00:00.000000Z")
+        none = self._t(welfare_expiry=None, created_at="2026-09-28T00:00:00.000000Z")
+        self.assertEqual(digest._ledger_sort_key(rel)[2],
+                         digest._ledger_sort_key(none)[2])
+
+    def test_freshness_breaks_ties(self):
+        # 同层级、同截止状态：新收录优先
+        old = self._t(welfare_expiry=None, created_at="2026-08-01T00:00:00.000000Z")
+        new = self._t(welfare_expiry=None, created_at="2026-09-28T00:00:00.000000Z")
+        ranked = sorted([old, new], key=digest._ledger_sort_key)
+        self.assertIs(ranked[0], new)
+
+    def test_tier_still_leads(self):
+        # 源层级仍是第一键：A 层在 B 层前，即使 B 层截止更近、更新
+        a = self._t(_tier="A", welfare_expiry=None,
+                    created_at="2026-08-01T00:00:00.000000Z")
+        b = self._t(_tier="B", welfare_expiry="2026-09-30",
+                    created_at="2026-09-28T00:00:00.000000Z")
+        ranked = sorted([b, a], key=digest._ledger_sort_key)
+        self.assertIs(ranked[0], a)
 
     def test_render_estimate_prefix_and_did_shortcode(self):
         t = self._t(_has_provenance=True, reference_url="https://x.example/a")
@@ -176,9 +220,13 @@ class LedgerProvenanceGate(unittest.TestCase):
         text = "\n".join(lines)
         self.assertIn("估¥300", text)
         self.assertNotIn("] — ¥300", text)
-        self.assertIn("digest --did 1", text)
+        # act 破零（2026-09-29 P0）：did N 的 N=主榜行号（旧文案把 topic id 当
+        # 序号传，照跑必报「序号超界」——死链文案不得回归）
+        self.assertIn("radar.py did 1", text)
+        self.assertNotIn("digest --did 1", text)
         self.assertIn("反馈模板", text)
         self.assertIn("value_anchor.json", text)
+        self.assertIn("act-inbox", text)
 
     def test_render_unsourced_summary(self):
         lines = digest._render_ledger("2026-09-25", [], [], [], 0, 0, {}, {}, 0, 0, 7)

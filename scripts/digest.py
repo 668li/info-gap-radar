@@ -2,7 +2,7 @@
 info-gap-radar · 每日简报（digest.py）
 
 默认产出：🐑 羊毛全量榜（generate_ledger，2026-09-25 定稿）——
-🔥今日最值得 Top3 + 📜全量羊毛（A 层全量/B 层候选封顶）+ 💀失效沉底，
+🔥今日最值得 Top3 + 📜主榜（真 howto+深链准入 ≤20，2026-09-28 判决）+ 📎附录（其余合规条目全量保留）+ 💀失效沉底，
 羊毛纯度闸内置，宪法反幻觉三闸（出处/估字/产出证据）在此落地。
 
 下方旧四席引擎（leap/main/stranger/novel）是 --legacy 保留形态（冻结，
@@ -336,7 +336,7 @@ SELECT id, legacy_id, title, status, info_gap_degree, comprehensive_score,
        discovery_channel, launch_date, next_verify_due, circle_code,
        reference_url, community_signal, usefulness_note, est_value_cny,
        summary, welfare_howto, welfare_status, welfare_expiry, origin_domain,
-       created_at
+       last_verified_at, created_at
 FROM t_topic
 WHERE profile_id=? AND deleted=0
   AND status NOT IN ('MERGED', 'DISCARDED', 'EXPIRED')
@@ -377,6 +377,23 @@ def _save_history(conn, history: dict) -> None:
         (PROFILE_DEFAULT, HISTORY_KEY, json.dumps(history, ensure_ascii=False)),
     )
     conn.commit()
+
+
+def save_ledger_history(conn, date_str: str, main_rows: list[dict]) -> None:
+    """act 破零（2026-09-29 P0 断链①）：把全量榜主榜行序落 main 席位。
+
+    旧缺陷：generate_ledger 从不写 digest_history → record_did 查无席位数据
+    必报「席位为空」；置顶区又把 topic id 当 --did 序号渲染——照提示跑必然
+    死链。现 main 席位 = 主榜行序（topic_ids/titles 与旧四席同构），`did N`
+    的 N = 主榜第 N 行（置顶 1~3 即主榜 1~3）。旧四席 generate() 仅 --legacy
+    时运行，同日互覆可接受——全量榜是唯一日常产品（四席词汇已列入作废术语）。
+    """
+    history = _load_history(conn)
+    history[date_str] = {"main": {
+        "topic_ids": [t["id"] for t in main_rows],
+        "titles": [(t.get("title_zh") or t.get("title") or "") for t in main_rows],
+    }}
+    _save_history(conn, history)
 
 
 def _audit_reported_ids(conn) -> set[str]:
@@ -1273,13 +1290,18 @@ def _render_scenario(conn) -> list[str]:
 #   ① 全景窗口：活动只要还能领就一直上榜——"只推新"口径作废（周末 token 分发这类
 #     持续 2-3 天的活动不再只出现一次）；今天新上榜的标 🆕。
 #   ② 全量列举：过羊毛纯度闸的全部进榜，不搞精选席位；没有上限也不凑数。
+#     2026-09-28 准入倒置收紧：主榜（≤20）只收「真 howto+深链」条目，其余
+#     合规条目折叠附录区——全量可见不变，头部质量升级（判决①②）。
 #   ③ 三态标注：✅可领（富化确认）/ ⏳待确认（关键词候选）/ 💀已失效；
 #     风险类（代充/卖号/出入金）、游戏/课程口径外、生活噪声硬拒不进（复用 _gate_reject）。
-#   ④ 价值排序：¥估值 > 有领取路径 > 已富化 > 截止近 > 综合分；最值得 Top3 置顶。
+#   ④ 价值排序（2026-09-28 ADR 0004 重修）：源层级 > 截止近 > 新鲜度；
+#     est_value 退出排序、只作展示（「估」字标注照旧）；最值得 Top3 置顶。
+#     同日判决③④：榜头发布四指标（可执行/核验/重复/错站），越阈即 WARN。
 # ======================================================================
 
 LEDGER_REPORTED_KEY = "ledger_reported_ids"   # 🆕 标记基线（首次上榜检测），不做排除
-LEDGER_CAND_CAP = 40                          # 未富化候选最多展示条数（防新闻蹭词刷屏）
+LEDGER_MAIN_CAP = 20                          # 主榜席位上限（2026-09-28 判决②：主榜 ≤20，
+                                              # 其余合规条目折叠附录区；原 B 层 40 条展示帽由准入分流取代）
 _WELFARE_DEAD_RE = re.compile(r"已领完|已过期|已失效|已结束|名额已满|结束")
 # 标题专用窄词表（2026-09-26 调研员事故：#672 标题自带【已结束】却标 ✅——
 # 死词此前只查 welfare_status 字段不看标题）。去掉裸"结束"防"周末结束前领"误伤。
@@ -1321,33 +1343,18 @@ def _last_scan_stat(conn) -> dict:
     return dict(row) if row else {}
 
 
-def _parse_cn_expiry(exp) -> "date | None":
-    """宽松解析福利截止文本为 date；解析不了返回 None（不误杀）。
+def _parse_iso_expiry(exp) -> "date | None":
+    """福利截止字段 → date。字段优先口径（2026-09-28 第八轮）：只认 ISO YYYY-MM-DD。
 
-    2026-09-27 第五轮 TDD（#1285 事故）：原实现只认 %Y-%m-%d，strptime 失败
-    静默放行，中文格式（截止至2025年2月 / 至2026/9/30 / 过期时间 9月6日）
-    全部漏判。规则：缺日按当月末日；缺年补当年；无月份不猜。"""
+    写入侧已收口：富化写入口过 welfare_enrich.ensure_iso_expiry 守卫（相对词
+    「N天」换算富化日+N 的绝对日期、散文置 NULL），存量由 migrate.backfill_welfare_expiry
+    回填——本字段非空即 ISO。渲染期不再对散文做正则猜测：#1285 事故即核验批注
+    「领取后1年有效（无全局截止，2026-09-27 官方页核验）」被正则抠出日期，
+    全库唯一可兑现条目被误杀进💀区。非 ISO 一律 None（不猜、不误杀）。"""
     if not exp:
         return None
-    s = str(exp)
-    m = re.search(r"(\d{4})\s*[年/\-.]\s*(\d{1,2})(?:\s*[月/\-.]\s*(\d{1,2}))?", s)
-    if not m:
-        # 缺年：要求「N月N日」字样（防误抓 1M token 之类的裸数字）
-        m = re.search(r"(\d{1,2})\s*月\s*(\d{1,2})\s*日?", s)
-        if not m:
-            return None
-        year, month, day = date.today().year, int(m.group(1)), int(m.group(2))
-    else:
-        year, month = int(m.group(1)), int(m.group(2))
-        day = int(m.group(3)) if m.group(3) else None
-    if not 1 <= month <= 12:
-        return None
-    if day is None:
-        # 缺日：取当月最后一天
-        nxt = date(year + (month == 12), (month % 12) + 1, 1)
-        return date(nxt.year, nxt.month, 1) - timedelta(days=1)
     try:
-        return date(year, month, day)
+        return date.fromisoformat(str(exp).strip()[:10])
     except ValueError:
         return None
 
@@ -1376,6 +1383,77 @@ def _is_usable_provenance_url(purl) -> bool:
     return True
 
 
+# ======================================================================
+# 主榜准入倒置（2026-09-28 判决：核验+可执行路径从加分项变成上榜准入）
+# 背景：今日榜 180 行中 130 行领取列是裸域名/「ai_search」（72%）、README
+# 承诺「每条回答怎么领」却没有一条能直接照做。主榜准入 = 真 howto + 深链；
+# 不满足 → 折叠附录区（保留可见但降级）。B 层同闸（见 ledger_pool）。
+# ======================================================================
+
+#: 论坛模板句（linux.do 公益推广声明块——纯样板，不含任何领取指令）
+_HOWTO_TEMPLATE_RE = re.compile(
+    r"^\s*本帖使用社区公益推广|^\s*我申明并遵循社区要求")
+#: 图片残渣 token（抓取正文残留）：尺寸 WxH / 体积 KB / UUID 与长 hex 文件名
+_HOWTO_RESIDUE_RE = re.compile(
+    r"\S*\d+[×xX✕]\d+\S*"                 # Snipaste_..._1920×1026 / image1080×2302
+    r"|\b\d+(?:\.\d+)?\s*[KkMm][Bb]\b"    # 173 KB / 6.32 KB
+    r"|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"   # UUID 文件名
+    r"|\b[0-9a-f]{16,}\b",                # 长 hex 哈希文件名
+    re.I)
+#: howto 行首「领取链接/领取地址/链接/地址」类标签前缀——无指令信息，判定前
+#: 先剥掉（标签自带 4 个汉字，不剥就会喂饱 ≥2 汉字兜底、掩护无指令行）
+_HOWTO_LABEL_RE = re.compile(
+    r"^(?:领取链接|领取地址|领取|链接|地址|报名|入口|直达)\s*[:：]?\s*", re.I)
+#: 整行（剥标签后）只是「一枚/一串链接或裸域名」——没有指令文本，用户看到的
+#: 领取列＝又一枚 URL，与出处链接重复，不回答「怎么领」。多枚 URL 以空白分隔
+#: 同样算：#1224 旁路——多链接行含空格漏过原单 URL 全行匹配，标签汉字又喂饱
+#: 兜底，首日出榜即击穿主榜 20 席中 4 席
+_HOWTO_URL_ONLY_RE = re.compile(
+    r"(?:(?:https?://)?[\w.-]+\.[a-z]{2,}(?::\d+)?(?:/\S*)?/?\s*)+$", re.I)
+#: howto 文本中的域名提取（错站率用；末段须为字母 TLD，滤掉 1.2.3 之类版本号）
+_HOWTO_DOMAIN_RE = re.compile(r"(?:https?://)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)", re.I)
+
+
+def _howto_is_real(t: dict) -> bool:
+    """主榜准入条件①「真 howto」：领取列（渲染取 welfare_howto/platform_command
+    首行，准入口径对齐渲染列）必须回答「怎么领」——非裸域名/纯链接行、非
+    「ai_search」字样、非图片残渣、非论坛模板句；无 howto 直接不合格（领取列
+    只会落到 origin_domain 裸域名兜底，即今日榜 72% 的病灶）。"""
+    raw = str(t.get("welfare_howto") or t.get("platform_command") or "").strip()
+    if not raw:
+        return False
+    if "ai_search" in raw.lower():
+        return False
+    line = _HOWTO_RESIDUE_RE.sub(" ", raw.splitlines()[0]).strip()
+    if not line:
+        return False
+    if _HOWTO_TEMPLATE_RE.match(line):   # 首行以模板句开头＝用户看到的只有样板
+        return False
+    # 剥「领取链接:」类标签前缀再判：剥后整行是纯 URL 集合（一枚或空白分隔
+    # 多枚）即拒——多链接行曾靠空格漏过单 URL 全行匹配（#1224 旁路）
+    if _HOWTO_URL_ONLY_RE.fullmatch(_HOWTO_LABEL_RE.sub("", line)):
+        return False
+    # 实质指令兜底：剥残渣后至少 2 个汉字（实测全榜真 howto 均满足；
+    # 尺寸/哈希/纯标点残渣行过不了这关）。计数同剥标签——标签自带汉字，
+    # 不剔除就会喂饱兜底（#1224 旁路的另一半）
+    return len(re.findall(r"[\u4e00-\u9fff]", _HOWTO_LABEL_RE.sub("", line))) >= 2
+
+
+def _is_deep_link(purl) -> bool:
+    """主榜准入条件②「深链」：URL 含路径、非站点根（cloud.siliconflow.cn 这类
+    裸首页不算——点进去还得自己找活动页，不算可执行路径）。http(s) 之外一律否。"""
+    u = str(purl or "")
+    if not u.startswith(("http://", "https://")):
+        return False
+    return bool(urllib.parse.urlparse(u).path.strip("/"))
+
+
+def _ledger_admission(t: dict, purl: str) -> bool:
+    """主榜准入＝真 howto + 深链（2026-09-28 判决①）。purl 与渲染同源
+    （reference_url 优先、缺则源关联 raw_item.url），口径在 ledger_pool 统一算。"""
+    return _howto_is_real(t) and _is_deep_link(purl)
+
+
 def _welfare_mark(t: dict, today: str) -> str:
     """三态标注：💀 已失效 / ✅ 可领（富化确认）/ ⏳ 待确认。"""
     st = str(t.get("welfare_status") or "")
@@ -1385,7 +1463,7 @@ def _welfare_mark(t: dict, today: str) -> str:
     title = f"{t.get('title_zh') or ''} {t.get('title') or ''}"
     if title.strip() and _WELFARE_DEAD_TITLE_RE.search(title):
         return "💀"
-    exp_date = _parse_cn_expiry(t.get("welfare_expiry"))
+    exp_date = _parse_iso_expiry(t.get("welfare_expiry"))
     if exp_date is not None:
         try:
             if exp_date < datetime.strptime(today, "%Y-%m-%d").date():
@@ -1397,17 +1475,142 @@ def _welfare_mark(t: dict, today: str) -> str:
     return "⏳"
 
 
-def _ledger_sort_key(t: dict):
-    # 宪法 §〇.3：无出处的 A 层条目，估值不参与排序（不许标题幻觉估值置顶）
-    if t.get("_tier") == "A" and not t.get("_has_provenance"):
-        ev = 0
-    else:
-        ev = t.get("est_value_cny") or 0
-    has_path = 1 if (t.get("welfare_howto") or t.get("platform_command")) else 0
+def _freshness_ts(t: dict) -> float:
+    """created_at → epoch 秒（缺失/解析失败=0.0 最旧）；ISO-Z 串统一时区后可比。"""
+    try:
+        return datetime.fromisoformat(
+            str(t.get("created_at") or "").replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+#: 核验新鲜窗（天，2026-09-28 核验进管线，ADR 0005）：last_verified_at 落在窗内
+#: =「已核验且新鲜」。与 welfare_enrich.VERIFY_FRESH_DAYS 同一口径（两处常量
+#: 各留一份避免模块环，测试锁定相等，改动须同步）。
+_VERIFY_FRESH_DAYS = 7
+
+
+def _verified_ts(t: dict) -> float:
+    """last_verified_at → epoch 秒（缺失/解析失败=0.0，同 _freshness_ts 口径）。"""
+    try:
+        return datetime.fromisoformat(
+            str(t.get("last_verified_at") or "").replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _ledger_sort_key(t: dict, now: "datetime | None" = None):
+    # ADR 0004（2026-09-28 判决）：est_value 退出排序——标题正则估值是标题 max 数
+    # 的投影、无真值校准，奖池/返利帖天然占优（「标题数字越大排名越高」事故）。
+    # ¥ 只作展示字段（渲染保留「估」标注）。明示面值键因库中暂无该字段而跳过
+    # （见 ADR 0004 决策①）。
+    # ADR 0005（2026-09-28 核验进管线）：源层级之后加核验权重——真值核验是语义
+    # 最后防线（ADR 0003①）：已核验且新鲜(0) > 已核验但超窗(1) > 未核验(2)，
+    # 同级内核验越新越前；超窗核验仍先于未核验（查证过一次的条目保留历史可信度）。
     tier_rank = 0 if t.get("_tier") == "A" else 1
-    exp = str(t.get("welfare_expiry") or "9999")[:10]
-    cs = t.get("comprehensive_score") or 0
-    return (-ev, -has_path, tier_rank, exp, -cs)
+    vts = _verified_ts(t)
+    now_ts = (now or datetime.now(timezone.utc)).timestamp()
+    if vts <= 0:
+        vkey = (2, 0)                         # 未核验
+    elif now_ts - vts <= _VERIFY_FRESH_DAYS * 86400:
+        vkey = (0, -vts)                      # 已核验且新鲜：核验越新越前
+    else:
+        vkey = (1, -vts)                      # 已核验但超窗
+    exp_date = _parse_iso_expiry(t.get("welfare_expiry"))
+    if exp_date is not None:
+        exp_key = (0, exp_date.toordinal())   # 有明确截止：日期越近越前
+    else:
+        exp_key = (1, 0)                      # 无截止/非 ISO（不猜，存量已回填）排其后
+    return (tier_rank, vkey, exp_key, -_freshness_ts(t))
+
+
+# —— 榜头四指标（2026-09-28 判决③④：每次生成计算+渲染，低劣即 WARN）——
+
+#: 阈值依据（2026-09-28 活库 204 条存活实测：可执行 23%、核验 3.9%、重复 2.0%、
+#: 错站 66.7%——WARN 今天就应当响，响即是本判决要的诚实）：
+#: - 可执行率 <0.30 告警：README 承诺「每条回答怎么领」；主榜准入后主榜全量
+#:   可执行，全榜存量 30% 是富化补链近期可达的最低兑现线，再低=入库速度跑赢补链。
+#: - 核验率 <0.10 告警：核验配额 12 条/日（ADR 0005），两百条量级的榜 1-2 周
+#:   稳态应过 10%；再低说明核验步停摆或配额名存实亡。
+#: - 重复率 >0.05 告警（反向指标，超阈即告警）：归一化标题重复超 5%＝去重/归并
+#:   失效；今日 2.0% 为正常水位。
+#: - 错站率 >0.30 告警（反向指标）：howto 指向域名与出处域名不一致超三成＝
+#:   领取路径与出处大面积脱节（跨站转载/漏填链接）。
+_METRIC_WARN = {"executable_min": 0.30, "verified_min": 0.10,
+                "duplicate_max": 0.05, "wrong_site_max": 0.30}
+
+
+def _dup_title_key(t: dict) -> str:
+    r"""归一化标题（小写、去符号/空白；\w 含 CJK，只剥标点）——重复率用。"""
+    return re.sub(r"[\W_]+", "", str(t.get("title_zh") or t.get("title") or "")).lower()
+
+
+def ledger_metrics(alive: list[dict], urls: dict[int, str]) -> dict:
+    """榜头四指标（分母=全量存活条目，💀 不计）：
+    可执行率（真 howto+深链占比）/ 核验率（last_verified_at 非空占比）/
+    重复率（归一化标题出现 >1 次的条目占比）/ 错站率（howto 提得出域名且出处
+    有主机的可比条目中，二者不同源占比——无可比对项的条目不误导，不入分母）。
+    仅统计已过 ledger_pool 的条目（_admitted 须已算好）。"""
+    total = len(alive)
+
+    def _rate(n: int, d: int) -> float:
+        return (n / d) if d else 0.0
+
+    exec_n = sum(1 for t in alive if t.get("_admitted"))
+    ver_n = sum(1 for t in alive if str(t.get("last_verified_at") or "").strip())
+    cnt: dict[str, int] = {}
+    for t in alive:
+        k = _dup_title_key(t)
+        if k:
+            cnt[k] = cnt.get(k, 0) + 1
+    dup_n = sum(c for c in cnt.values() if c > 1)
+    cmp_n = wrong_n = 0
+    for t in alive:
+        howto = str(t.get("welfare_howto") or t.get("platform_command") or "")
+        doms = {m.lower().removeprefix("www.") for m in _HOWTO_DOMAIN_RE.findall(howto)
+                if m.rstrip(".").split(".")[-1].isalpha()}
+        u = str(t.get("reference_url") or urls.get(t["id"]) or "")
+        host = (urllib.parse.urlparse(u).hostname or "").lower().removeprefix("www.")
+        if not doms or not host:
+            continue
+        cmp_n += 1
+        if host not in doms:
+            wrong_n += 1
+    return {"total": total,
+            "executable_n": exec_n, "executable_rate": _rate(exec_n, total),
+            "verified_n": ver_n, "verified_rate": _rate(ver_n, total),
+            "duplicate_n": dup_n, "duplicate_rate": _rate(dup_n, total),
+            "wrong_site_n": wrong_n, "wrong_site_cmp": cmp_n,
+            "wrong_site_rate": _rate(wrong_n, cmp_n)}
+
+
+def metric_warns(m: dict) -> list[str]:
+    """四指标阈值告警：可执行率/核验率低于阈值、重复率/错站率高于阈值即 WARN
+    （后两者「高」才坏，「低于合理阈值」对它们取反方向）。空榜不告警
+    （留白另有 doctor「24h 无榜」CRIT 兜底）。"""
+    if not m.get("total"):
+        return []
+    out = []
+    if m["executable_rate"] < _METRIC_WARN["executable_min"]:
+        out.append(f"可执行率 {m['executable_rate']:.0%}＜阈值 {_METRIC_WARN['executable_min']:.0%}")
+    if m["verified_rate"] < _METRIC_WARN["verified_min"]:
+        out.append(f"核验率 {m['verified_rate']:.0%}＜阈值 {_METRIC_WARN['verified_min']:.0%}")
+    if m["duplicate_rate"] > _METRIC_WARN["duplicate_max"]:
+        out.append(f"重复率 {m['duplicate_rate']:.0%}＞阈值 {_METRIC_WARN['duplicate_max']:.0%}")
+    if m["wrong_site_rate"] > _METRIC_WARN["wrong_site_max"]:
+        out.append(f"错站率 {m['wrong_site_rate']:.0%}＞阈值 {_METRIC_WARN['wrong_site_max']:.0%}")
+    return out
+
+
+def _metrics_line(m: dict) -> str:
+    """榜头四指标渲染行（判定③：每次生成计算+渲染；ⓘ 错站率分母=可比条目）。"""
+    warns = metric_warns(m)
+    rates = (f"可执行率 {m['executable_rate']:.0%}（{m['executable_n']}/{m['total']}）"
+             f" · 核验率 {m['verified_rate']:.0%}（{m['verified_n']}/{m['total']}）"
+             f" · 重复率 {m['duplicate_rate']:.0%}（{m['duplicate_n']}/{m['total']}）"
+             f" · 错站率 {m['wrong_site_rate']:.0%}（{m['wrong_site_n']}/{m['wrong_site_cmp']}）")
+    tail = "⚠️ WARN：" + "、".join(warns) if warns else "✅ 四指标达标"
+    return f"> 🧾 榜单质量：{rates} —— {tail}"
 
 
 def _cell(text, n: int = 52) -> str:
@@ -1415,10 +1618,11 @@ def _cell(text, n: int = 52) -> str:
     return out[:n] + "…" if len(out) > n else out
 
 
-def _render_ledger(date_str: str, top: list[dict], alive: list[dict], dead: list[dict],
+def _render_ledger(date_str: str, top: list[dict], main: list[dict], dead: list[dict],
                    hidden_alive: int, n_reject: int, urls: dict[int, str],
                    scan_stat: dict, n_bigspend: int = 0, n_evergreen: int = 0,
-                   n_unsourced: int = 0) -> list[str]:
+                   n_unsourced: int = 0, appendix: list[dict] | None = None,
+                   metrics: dict | None = None) -> list[str]:
     try:
         import value_est
         price, as_of = value_est.anchor_info()
@@ -1428,7 +1632,7 @@ def _render_ledger(date_str: str, top: list[dict], alive: list[dict], dead: list
     lines = [
         f"# 🐑 AI 羊毛全量榜 · {date_str}",
         "",
-        "> 🎯 **最值得的已置顶；下面全量列举当前仍可薅的所有羊毛，价值高的在上。**",
+        "> 🎯 **最值得的已置顶；下面全量列举当前仍可薅的所有羊毛，已核验优先、截止越近排越前、新收录优先（排序口径见 ADR 0004/0005，¥ 估值仅展示不排序）。**",
         "> 📌 口径（2026-09-25 定稿）：**当前仍可薅的全景**——活动没过期就一直上榜，🆕=今天新上榜。"
         "每条标注 ✅可领（富化确认）/ ⏳待确认（关键词候选，富化前别全信）/ 💀已失效。",
         f"> {anchor_note}",
@@ -1436,9 +1640,27 @@ def _render_ledger(date_str: str, top: list[dict], alive: list[dict], dead: list
         "（新用户/永久/每日额度）不收——白给的、新出的、快过期的才叫羊毛。",
         "> 🛡 风险类（代充/卖号/出入金/灰产）与游戏/课程蹭词硬拒不进榜。看完榜请用文末模板反馈（同源连续 3 次负反馈自动冷却）。",
         "",
-        "## 🔥 今日最值得",
-        "",
     ]
+    if metrics is not None:
+        lines.insert(4, _metrics_line(metrics))   # 榜头四指标紧跟口径声明（判决③）
+    appendix = appendix if appendix is not None else []
+
+    def _row(t: dict) -> str:
+        url = t.get("reference_url") or urls.get(t["id"]) or ""
+        if not str(url).startswith("http"):
+            url = ""
+        name = t.get("title_zh") or t.get("title") or ""
+        mark = t["_mark"] + ("🆕" if t["_is_new"] else "")
+        title_cell = f"[{_cell(name, 56)}]({url})" if url else _cell(name, 56)
+        wt = t.get("ai_vendor_welfare_type") or ("候选" if t.get("_tier") == "B" else "—")
+        ev = f"估¥{t['est_value_cny']:.0f}" if t.get("est_value_cny") else "—"
+        exp = str(t.get("welfare_expiry") or "—").strip()[:10] or "—"
+        howto = str(t.get("welfare_howto") or t.get("platform_command") or "")
+        howto_cell = _cell(howto.splitlines()[0], 44) if howto else _cell(t.get("origin_domain") or "", 20)
+        return f"| {mark} | #{t['id']} {title_cell} | {wt} | {ev} | {exp} | {howto_cell} |"
+
+    lines.append("## 🔥 今日最值得")
+    lines.append("")
     if not top:
         lines.append("> 🈳 **今日留白**：当前没有任何过闸羊毛——不是没列，是全网勘探就这么多。看底部勘探量。")
     else:
@@ -1462,34 +1684,38 @@ def _render_ledger(date_str: str, top: list[dict], alive: list[dict], dead: list
             lines.append(line)
             if head:
                 lines.append(f"   领取：{_cell(head[0], 90)}")
-            lines.append(f"   薅到了？`python scripts/radar.py digest --did {t['id']}`")
+            # act 破零（2026-09-29 P0 断链②）：旧提示把 topic id 当 --did 的序号传，
+            # 照跑必报「序号超界」。did N 的 N=主榜行号；置顶 i 即主榜第 i 行。
+            lines.append(f"   薅到了？`python scripts/radar.py did {i}`（主榜第 {i} 行，act=唯一硬指标）")
     lines.append("")
 
-    lines.append(f"## 📜 全量羊毛（{len(alive)} 条，价值降序）")
+    # 主榜=真 howto+深链准入（判决①），≤LEDGER_MAIN_CAP 条；其余折叠附录（判决②）
+    lines.append(f"## 📜 主榜（{len(main)} 条，真 howto+深链准入 ≤{LEDGER_MAIN_CAP}；已核验 > 截止近 > 新鲜度）")
     lines.append("")
-    lines.append("| 状态 | 羊毛 | 类型 | 价值 | 截止 | 领取/说明 |")
-    lines.append("|---|---|---|---|---|---|")
-    for t in alive:
-        url = t.get("reference_url") or urls.get(t["id"]) or ""
-        if not str(url).startswith("http"):
-            url = ""
-        name = t.get("title_zh") or t.get("title") or ""
-        mark = t["_mark"] + ("🆕" if t["_is_new"] else "")
-        title_cell = f"[{_cell(name, 56)}]({url})" if url else _cell(name, 56)
-        wt = t.get("ai_vendor_welfare_type") or ("候选" if t.get("_tier") == "B" else "—")
-        ev = f"估¥{t['est_value_cny']:.0f}" if t.get("est_value_cny") else "—"
-        exp = str(t.get("welfare_expiry") or "—").strip()[:10] or "—"
-        howto = str(t.get("welfare_howto") or t.get("platform_command") or "")
-        howto_cell = _cell(howto.splitlines()[0], 44) if howto else _cell(t.get("origin_domain") or "", 20)
-        lines.append(f"| {mark} | #{t['id']} {title_cell} | {wt} | {ev} | {exp} | {howto_cell} |")
+    if main:
+        lines.append("| 状态 | 羊毛 | 类型 | 价值 | 截止 | 领取/说明 |")
+        lines.append("|---|---|---|---|---|---|")
+        for t in main:
+            lines.append(_row(t))
+    else:
+        lines.append("（今日无条目达到主榜准入——全在附录，别慌，都在下面）")
+    if n_unsourced:
+        lines.append(f"")
+        lines.append(f"（⚠️ 全榜 {n_unsourced} 条 A 层无出处（无链接且无来源关联）：已强制 ⏳ 待确认——"
+                     "补出处靠 enrich-welfare 富化或确认源关联）")
     if hidden_alive:
         lines.append(f"")
         lines.append(f"（另有 {hidden_alive} 条未富化候选被截断——跑 `enrich-welfare` 富化后进正榜）")
-    if n_unsourced:
-        lines.append(f"")
-        lines.append(f"（⚠️ 其中 {n_unsourced} 条 A 层无出处（无链接且无来源关联）：已强制 ⏳、估值不参与置顶排序——"
-                     "补出处靠 enrich-welfare 富化或确认源关联）")
     lines.append("")
+
+    if appendix:
+        lines.append(f"## 📎 附录（{len(appendix)} 条，未达主榜准入/超出席位——合规条目全量保留可见，2026-09-28 判决②）")
+        lines.append("")
+        lines.append("| 状态 | 羊毛 | 类型 | 价值 | 截止 | 领取/说明 |")
+        lines.append("|---|---|---|---|---|---|")
+        for t in appendix:
+            lines.append(_row(t))
+        lines.append("")
 
     lines.append(f"## 💀 已失效/已领完（{len(dead)} 条）")
     lines.append("")
@@ -1506,23 +1732,106 @@ def _render_ledger(date_str: str, top: list[dict], alive: list[dict], dead: list
     ok = scan_stat.get("success_count")
     tot = scan_stat.get("total_sources")
     started = str(scan_stat.get("started_at") or "")[:16]
-    n_new = sum(1 for t in alive if t["_is_new"])
+    n_alive = len(main) + len(appendix)
+    n_new = sum(1 for t in main + appendix if t["_is_new"])
     lines.append("---")
     lines.append("")
     lines.append(
         f"> 📊 **勘探量**：最近扫描 {started}Z · 成功 {ok}/{tot} 源 · 新入库 "
-        f"{scan_stat.get('new_topics_count', 0)} 条 · 榜单：可领/待确认 {len(alive)}"
-        f"（🆕 {n_new}）· 失效 {len(dead)} · 闸门挡掉 {n_reject} 条噪声/风险"
+        f"{scan_stat.get('new_topics_count', 0)} 条 · 榜单：可领/待确认 {n_alive}"
+        f"（主榜 {len(main)} · 附录 {len(appendix)} · 🆕 {n_new}）· 失效 {len(dead)} · 闸门挡掉 {n_reject} 条噪声/风险"
         f" · 已隐：常青 {n_evergreen} · 需先消费 {n_bigspend}（白给的才上榜）")
     lines.append("")
-    lines.append("> 📮 **反馈模板**（看完榜复制一行跑一下，产品只靠这个变准；也可把命令丢给自动化 agent 代跑）：")
+    lines.append("> 📮 **反馈模板**（看完榜顺手记一笔，产品只靠这个变准；act=真实薅到，是唯一硬指标）：")
     lines.append("> ```")
-    lines.append(f"> python scripts/radar.py feedback <#id> --value useful   # 有用")
-    lines.append(f"> python scripts/radar.py feedback <#id> --value noise    # 不是羊毛")
-    lines.append(f"> python scripts/radar.py feedback <#id> --value dead     # 路径失效")
-    lines.append("> python scripts/radar.py digest --did <#id>              # 我真实薅到了（唯一硬指标）")
+    for i, t in enumerate(top, 1):
+        name = t.get("title_zh") or t.get("title") or ""
+        lines.append(f"> python scripts/radar.py did {i}   # 置顶{i} #{t['id']} {_cell(name, 22)} 真实薅到了")
+    lines.append("> python scripts/radar.py feedback <#id> --value useful   # 有用")
+    lines.append("> python scripts/radar.py feedback <#id> --value noise    # 不是羊毛")
+    lines.append("> python scripts/radar.py feedback <#id> --value dead     # 路径失效")
+    lines.append("> python scripts/radar.py act-inbox   # 或直接编辑 data/inbox/act_今日.txt：行首标 ✅薅到 / ❌划走 / 💾收藏")
     lines.append("> ```")
+    lines.append("> （`did N` 的 N=主榜自上而下第 N 行；同批主榜条目也已写进动作收件箱，改文件更省事）")
     return lines
+
+
+def ledger_pool(topics: list[dict], urls: dict[int, str], date_str: str,
+                ledger_seen: set[str] | None = None) -> tuple[list[dict], dict]:
+    """榜单池构建（2026-09-28 核验进管线时从 generate_ledger 抽出：核验步取
+    同池同闸同序的存活头部，保证「核验的就是榜上看到的」）。
+
+    纯度闸（口径剔除/非AI工具限免/身份噪声/风险/水帖）→ A/B 分层 → 三态标注
+    （💀/✅/⏳）→ 主榜准入（真 howto+深链，A/B 同闸，2026-09-28 判决①）→
+    A 层出处闸（无出处强制 ⏳）。返回 (pool, stats)；stats 含
+    reject/bigspend/evergreen/unsourced 计数（generate_ledger 渲染脚注用），
+    条目挂 _mark/_is_new/_admitted（主榜/附录分流用）。
+    ledger_seen 仅 🆕 标记用，核验步等旁路调用传 None 即不标 🆕。"""
+    pool: list[dict] = []      # 过羊毛纯度闸的全量羊毛
+    n_reject = 0
+    n_bigspend = 0
+    n_evergreen = 0
+    for t in topics:
+        title = str(t.get("title") or "")
+        if _gate_reject(t) or _main_news_reject(t):
+            n_reject += 1
+            continue
+        if not _has_chinese(t):
+            continue
+        if _BIG_SPEND_RE.search(title):
+            n_bigspend += 1
+            continue
+        if (_EVERGREEN_RE.search(title)
+                and not _TIMELIMIT_RE.search(title)
+                and not t.get("welfare_expiry")):
+            n_evergreen += 1
+            continue
+        has_fields = any(t.get(k) for k in (
+            "ai_vendor_welfare_type", "welfare_howto", "est_value_cny",
+            "welfare_status", "welfare_expiry"))
+        dense_text = title + " " + str(t.get("summary") or "")[:200]
+        if has_fields:
+            t["_tier"] = "A"
+            pool.append(t)
+        elif (_WELFARE_HINT_RE.search(title) and _CLAIM_RE.search(title)
+              and _INFO_DENSE_RE.search(dense_text)):
+            t["_tier"] = "B"
+            pool.append(t)
+    n_unsourced = 0
+    seen = ledger_seen if ledger_seen is not None else set()
+    for t in pool:
+        t["_mark"] = _welfare_mark(t, date_str)
+        t["_is_new"] = (str(t["id"]) not in seen
+                        and str(t.get("legacy_id") or t["id"]) not in seen)
+        purl = str(t.get("reference_url") or urls.get(t["id"]) or "")
+        # 主榜准入（2026-09-28 判决①②）：真 howto+深链，A/B 层同闸——
+        # 不满足的条目照常过纯度闸进池，渲染期折叠附录区（保留可见但降级）
+        t["_admitted"] = _ledger_admission(t, purl)
+        if t.get("_tier") == "A":
+            # 宪法 §〇.3 出处闸：reference_url 与源关联（raw_item.url）皆无 = 无出处；
+            # 2026-09-27 加固：搜索引擎泛首页（无路径的 google.com 等）不算出处
+            # （#1342 事故：点击「领取」即落到搜索首页）——同主机深链不受影响
+            t["_has_provenance"] = _is_usable_provenance_url(purl)
+            if not t["_has_provenance"]:
+                if t["_mark"] != "💀":
+                    t["_mark"] = "⏳"  # 无出处强制待确认，富化/补链后才可升 ✅
+                    n_unsourced += 1
+    return pool, {"reject": n_reject, "bigspend": n_bigspend,
+                  "evergreen": n_evergreen, "unsourced": n_unsourced}
+
+
+def ledger_alive_top(conn, n: int | None = None) -> list[dict]:
+    """当前榜存活条目（非💀）按 _ledger_sort_key 排序取前 n（None=全量）。
+
+    2026-09-28 核验步（welfare_enrich.run_verification）入口：核验对象=当前
+    榜头部的可见条目——与渲染同池（ledger_pool 纯度闸）、同序（ADR 0004/0005
+    排序）。⚠️ 截止已过「可领」的 DB 层迁移（migrate_expired_status）不在此
+    做——pipeline 6.6/6 先行，独立调用方需自行保证或容忍陈旧状态。"""
+    topics = _visible_topics(conn)
+    urls = _topic_urls(conn)
+    pool, _ = ledger_pool(topics, urls, _local_date())
+    alive = sorted((t for t in pool if t["_mark"] != "💀"), key=_ledger_sort_key)
+    return alive if n is None else alive[:n]
 
 
 def generate_ledger(date_str: str | None = None, search: bool = False,
@@ -1545,6 +1854,15 @@ def generate_ledger(date_str: str | None = None, search: bool = False,
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     conn = get_connection()
     try:
+        # 截止时间进数据模型（2026-09-28 第八轮）：渲染前先把「截止已过的可领」
+        # 迁「已失效」（DB 层幂等），三态标注读 DB 真值；失败不阻断渲染。
+        try:
+            import welfare_enrich
+            n_expired = welfare_enrich.migrate_expired_status(conn, today=date_str)
+            if n_expired:
+                print(f"[digest] 截止已过：{n_expired} 条「可领」迁移「已失效」")
+        except Exception as e:
+            print(f"[digest] ⚠️ 过期状态迁移跳过: {type(e).__name__}: {e}")
         topics = _visible_topics(conn)
         if any(t.get("personal_score") is None for t in topics):
             import score
@@ -1552,67 +1870,34 @@ def generate_ledger(date_str: str | None = None, search: bool = False,
             topics = _visible_topics(conn)
         ledger_seen = _load_reported(conn, LEDGER_REPORTED_KEY)
         urls = _topic_urls(conn)
-
-        pool: list[dict] = []      # 过羊毛纯度闸的全量羊毛
-        n_reject = 0
-        n_bigspend = 0
-        n_evergreen = 0
-        for t in topics:
-            title = str(t.get("title") or "")
-            if _gate_reject(t) or _main_news_reject(t):
-                n_reject += 1
-                continue
-            if not _has_chinese(t):
-                continue
-            if _BIG_SPEND_RE.search(title):
-                n_bigspend += 1
-                continue
-            if (_EVERGREEN_RE.search(title)
-                    and not _TIMELIMIT_RE.search(title)
-                    and not t.get("welfare_expiry")):
-                n_evergreen += 1
-                continue
-            has_fields = any(t.get(k) for k in (
-                "ai_vendor_welfare_type", "welfare_howto", "est_value_cny",
-                "welfare_status", "welfare_expiry"))
-            dense_text = title + " " + str(t.get("summary") or "")[:200]
-            if has_fields:
-                t["_tier"] = "A"
-                pool.append(t)
-            elif (_WELFARE_HINT_RE.search(title) and _CLAIM_RE.search(title)
-                  and _INFO_DENSE_RE.search(dense_text)):
-                t["_tier"] = "B"
-                pool.append(t)
-        n_unsourced = 0
-        for t in pool:
-            t["_mark"] = _welfare_mark(t, date_str)
-            t["_is_new"] = (str(t["id"]) not in ledger_seen
-                            and str(t.get("legacy_id") or t["id"]) not in ledger_seen)
-            if t.get("_tier") == "A":
-                # 宪法 §〇.3 出处闸：reference_url 与源关联（raw_item.url）皆无 = 无出处；
-                # 2026-09-27 加固：搜索引擎泛首页（无路径的 google.com 等）不算出处
-                # （#1342 事故：点击「领取」即落到搜索首页）——同主机深链不受影响
-                purl = str(t.get("reference_url") or urls.get(t["id"]) or "")
-                t["_has_provenance"] = _is_usable_provenance_url(purl)
-                if not t["_has_provenance"]:
-                    if t["_mark"] != "💀":
-                        t["_mark"] = "⏳"  # 无出处强制待确认，富化/补链后才可升 ✅
-                        n_unsourced += 1
+        pool, pstats = ledger_pool(topics, urls, date_str, ledger_seen)
+        n_reject = pstats["reject"]
+        n_bigspend = pstats["bigspend"]
+        n_evergreen = pstats["evergreen"]
+        n_unsourced = pstats["unsourced"]
 
         dead = sorted((t for t in pool if t["_mark"] == "💀"), key=_ledger_sort_key)
         alive = sorted((t for t in pool if t["_mark"] != "💀"), key=_ledger_sort_key)
         n_cand = sum(1 for t in alive if t.get("_tier") == "B")
-        shown_alive = alive
+        # 主榜准入倒置（2026-09-28 判决①②）：真 howto+深链才进主榜（≤20 席，
+        # 排序口径不变），未达准入/超席的合规条目（含 B 层）折叠附录区——
+        # 保留可见但降级；附录不设上限（全量列举口径不变）。
+        main: list[dict] = []
+        appendix: list[dict] = []
+        for t in alive:
+            if t.get("_admitted") and len(main) < LEDGER_MAIN_CAP:
+                main.append(t)
+            else:
+                appendix.append(t)
         hidden_alive = 0
-        cand = [t for t in alive if t.get("_tier") == "B"]
-        if len(cand) > LEDGER_CAND_CAP:
-            cap_ids = {t["id"] for t in cand[:LEDGER_CAND_CAP]}
-            shown_alive = [t for t in alive if t.get("_tier") == "A" or t["id"] in cap_ids]
-            hidden_alive = len(alive) - len(shown_alive)
-        top = shown_alive[:3]
+        top = main[:3]
+        # 榜头四指标（判决③④）：对全量存活条目计算，低于阈值即 WARN 打印+渲染
+        metrics = ledger_metrics(alive, urls)
+        for w in metric_warns(metrics):
+            print(f"[digest] ⚠️ WARN {w}")
 
         # 标题翻译（海外内容必须中文交付；DeepSeek 402 时只吃缓存，缺口由每日自动化 AI 自译补）
-        shown_all = top + shown_alive + dead[:15]
+        shown_all = top + main + appendix + dead[:15]
         try:
             tmap, _ = purify.build_translation(conn, [t["title"] for t in shown_all])
         except Exception as e:
@@ -1623,9 +1908,9 @@ def generate_ledger(date_str: str | None = None, search: bool = False,
                 t["title_zh"] = tmap[t["title"]]
 
         scan_stat = _last_scan_stat(conn)
-        lines = _render_ledger(date_str, top, shown_alive, dead, hidden_alive,
+        lines = _render_ledger(date_str, top, main, dead, hidden_alive,
                                n_reject, urls, scan_stat, n_bigspend, n_evergreen,
-                               n_unsourced)
+                               n_unsourced, appendix=appendix, metrics=metrics)
 
         out_path = REPORT_DIR / f"羊毛全量榜_{date_str}.md"
         out_path.write_text("\n".join(lines), encoding="utf-8")
@@ -1637,17 +1922,30 @@ def generate_ledger(date_str: str | None = None, search: bool = False,
             " VALUES (?, 'system', 'digest_ledger', 'report', ?, ?)",
             (PROFILE_DEFAULT, date_str,
              json.dumps({"alive": len(alive), "cand": n_cand, "dead": len(dead),
-                         "shown": len(shown_alive), "hidden": hidden_alive,
+                         "shown": len(main) + len(appendix), "hidden": hidden_alive,
+                         "main": len(main), "appendix": len(appendix),
+                         "metrics": {k: v for k, v in metrics.items()
+                                     if k.endswith("_rate")},
                          "reject": n_reject, "unsourced_a": n_unsourced,
                          "top": [t["id"] for t in top]},
                         ensure_ascii=False)),
         )
+        # act 破零（2026-09-29 P0 断链①）：主榜行序落 main 席位（详见
+        # save_ledger_history 注释）；动作收件箱同步生成（断链②降摩擦）。
+        save_ledger_history(conn, date_str, main)
+        try:
+            import act_inbox
+            n_in = act_inbox.write_inbox(date_str, main)
+            print(f"[digest] 动作收件箱已更新: {n_in} 条 → data/inbox/act_{date_str}.txt"
+                  f"（行首标 ✅/❌/💾 即记账）")
+        except Exception as e:
+            print(f"[digest] ⚠️ 动作收件箱生成跳过: {type(e).__name__}: {e}")
         conn.commit()
         set_config(conn, "radar_heartbeat",
                    datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
         print(f"[digest] 羊毛全量榜已生成: {out_path}")
-        print(f"  可领/待确认 {len(alive)} 条（候选 {n_cand}）· 失效 {len(dead)} · "
-              f"置顶 {len(top)} · 闸门挡掉 {n_reject}")
+        print(f"  可领/待确认 {len(alive)} 条（候选 {n_cand}）· 主榜 {len(main)} · "
+              f"附录 {len(appendix)} · 失效 {len(dead)} · 置顶 {len(top)} · 闸门挡掉 {n_reject}")
         return str(out_path)
     finally:
         conn.close()
@@ -1988,6 +2286,10 @@ def record_item_feedback(topic_id: int, fb: str) -> dict:
 
 
 def main():
+    # GBK 加固（2026-09-29 P3）：radar/scheduled_mode/welfare_enrich 已挂，
+    # 本独立入口（python scripts/digest.py 直跑、输出重定向下）此前仍会 GBK 崩。
+    import db as _db
+    _db.force_utf8_stdio()
     ap = argparse.ArgumentParser(description="每日信息差简报（单用户认知负荷解药）")
     ap.add_argument("--date", default=None, help="YYYY-MM-DD（默认今天）")
     ap.add_argument("--rescore", action="store_true", help="生成前先重算评分")

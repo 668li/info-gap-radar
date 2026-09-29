@@ -6,16 +6,22 @@ info-gap-radar · doctor — 一键体检（2026-09-09 迭代：可靠性工作�
 "雷达还活着吗、哪条腿瘸了"的单入口答案，供用户/每日自动化随时调用。
 
 检查项（只读，除 PRAGMA 外不写库）：
-  1. 心跳        —— t_runtime_config.radar_heartbeat 距今 >36h 报 CRIT（缺勤信号）
+  1. 心跳        —— t_runtime_config.radar_heartbeat 距今 >9h 报 CRIT（缺勤信号；
+                    3 个 3h cadence 周期，2026-09-28 从 36h 收紧——36h 与 3h 调度
+                    自相矛盾，缺 11 个周期才报警）
   2. 扫描记录    —— 最近一次 scan 距今 >28h WARN / >48h CRIT；近 7 天缺勤天数
   3. 失败源      —— ACTIVE 且连续失败 ≥3 次的信源，按类型归类
   4. 代理探活    —— RADAR_PROXY（默认 127.0.0.1:7897）端口是否在听；
                     TG 源在挂 + 代理不在 → 给出"开代理再扫"的明确指引
   5. 翻译缺口    —— 非中文标题且无译文缓存的话题数（海外源必须中文是底线）
   6. DB 完整性   —— PRAGMA quick_check
-  7. 反馈闭环    —— 近 7 天反馈空转 HINT；近 30 天 0 反馈且 0 act = 闭环断链 WARN（宪法 §〇.1）
-  8. 产出质量    —— 最近 24h 无全量榜 = CRIT；近 3 个产榜日 alive 全为 0 = 系统空转 CRIT
-                    （心跳只证明活着，本项证明有产出——宪法 §〇.3）
+  7. 反馈闭环    —— 近 7 天反馈空转 HINT；近 30 天 0 反馈且 0 act = WARN
+                    （2026-09-29 P0：act 破零装置上线（did N + 动作收件箱），
+                      措辞从"仪器待重设计"改为"通道已修好，剩下的是使用"）
+  7.5 act 收件箱 —— data/inbox/act_*.txt 滞留 >24h WARN（心跳解析步未生效的信号）
+  8. 产出质量    —— 最近 24h 无全量榜 = INFO；近 3 个产榜日 alive 全为 0 = INFO
+                    （2026-09-28 判决：留白/无产出是度量仪器待重设计，不判产品失败；
+                      心跳只证明活着，本项仍证明有产出——宪法 §〇.3）
   9. 富化健康    —— welfare_enriched_at 近 7 天 = 0 → A 层供给断供 WARN
  10. 通道覆盖    —— fetcher 已实现但 0 注册源的抓取通道（"有引擎没车"审计，2026-09-25）
  11. 影子层      —— t_wool_shadow 最新 run_date 距今 >2 天 WARN（影子数据停摆=观察期
@@ -33,13 +39,13 @@ from datetime import datetime, timezone
 from db import PROFILE_DEFAULT
 
 HEARTBEAT_KEY = "radar_heartbeat"
-HEARTBEAT_STALE_H = 36.0   # 心跳超过此小时数 = 每日自动化疑似缺勤
+HEARTBEAT_STALE_H = 9.0    # 心跳超过此小时数 = 每日自动化疑似缺勤（3 个 3h cadence 周期）
 SCAN_WARN_H = 28.0
 SCAN_CRIT_H = 48.0
 DEFAULT_PROXY = "127.0.0.1:7897"
 
-OK, HINT, WARN, CRIT = "OK", "HINT", "WARN", "CRIT"
-_ICON = {OK: "✅", HINT: "💡", WARN: "⚠️ ", CRIT: "❌"}
+OK, HINT, INFO, WARN, CRIT = "OK", "HINT", "INFO", "WARN", "CRIT"
+_ICON = {OK: "✅", HINT: "💡", INFO: "ℹ️ ", WARN: "⚠️ ", CRIT: "❌"}
 
 #: fetcher 已实现的抓取通道（通道覆盖审计的对照清单；新增通道必须同步登记+注册源）
 # 2026-09-26 第三轮：移除 UPSTREAM_JSON（知乎/头条/华尔街见闻热榜解析，wool-only
@@ -197,13 +203,60 @@ def run_checks(conn, proxy_probe=None) -> list[dict]:
         ).fetchone()["n"]
         if fb30 == 0 and act30 == 0:
             checks.append({"name": "反馈闭环", "level": WARN,
-                           "msg": "近 30 天 0 反馈 0 真动手（act）——闭环断链，看榜请用榜尾反馈模板或丢给自动化 agent 代跑"})
+                           "msg": "近 30 天 0 反馈 0 真动手（act）——act 破零装置已上线"
+                                  "（2026-09-29 P0）：看榜时 `radar.py did N` 一条命令，或"
+                                  "在 data/inbox/act_今日.txt 行首标 ✅/❌/💾；记账通道修好了，"
+                                  "剩下的是使用"})
         elif fb7 == 0:
             checks.append({"name": "反馈闭环", "level": HINT,
                            "msg": "近 7 天反馈 0 次——闭环空转，简报看完随手反馈一次"})
         else:
             checks.append({"name": "反馈闭环", "level": OK,
                            "msg": f"近 7 天反馈 {fb7} 次 · 近 30 天 act {act30} 次"})
+    except sqlite3.Error:
+        pass
+
+    # 7.5 act 收件箱健康（2026-09-29 P0）：滞留 >24h 的收件箱=心跳解析步没在跑
+    try:
+        from pathlib import Path as _P
+        import act_inbox as _ai
+        stale = 0
+        if _ai.INBOX_DIR.exists():
+            cutoff = datetime.now().timestamp() - 24 * 3600
+            stale = sum(1 for p in _ai.INBOX_DIR.glob("act_*.txt")
+                        if p.stat().st_mtime < cutoff)
+        if stale:
+            checks.append({"name": "act收件箱", "level": WARN,
+                           "msg": f"{stale} 个收件箱文件滞留超 24h——心跳 act-inbox 步未生效，"
+                                  "手动跑 python scripts/radar.py act-inbox 排查"})
+        else:
+            checks.append({"name": "act收件箱", "level": OK, "msg": "无滞留（≤24h 内有心跳解析）"})
+    except Exception:
+        pass
+
+    # 7.6 核验反哺健康（2026-09-29 P1）：真值回流的速率可见——核验 7 天零增长
+    # = 反哺回路断供（核验步没跑/配额 0），假源无法被 rent 识别。
+    try:
+        verify7 = conn.execute(
+            "SELECT COUNT(*) n FROM t_audit_log WHERE action='verify_diff' "
+            "AND created_at >= date('now','-7 day')"
+        ).fetchone()["n"]
+        fake_srcs = conn.execute(
+            "SELECT COUNT(*) n FROM t_source WHERE status='ACTIVE' "
+            "AND verified_fake_count >= 3 AND verified_fake_count > verified_ok_count"
+        ).fetchone()["n"]
+        if verify7 == 0:
+            checks.append({"name": "核验反哺", "level": WARN,
+                           "msg": "近 7 天核验 0 次——真值回流断供，假源无法被 rent 识别"
+                                  "（检查 pipeline 6.7 步 / RADAR_VERIFY_QUOTA 配额）"})
+        else:
+            msg = f"近 7 天核验 {verify7} 次"
+            if fake_srcs:
+                checks.append({"name": "核验反哺", "level": HINT,
+                               "msg": msg + f" · {fake_srcs} 个 ACTIVE 源假核验占比超阈值"
+                                            "（rent --apply 将提前 PAUSE）"})
+            else:
+                checks.append({"name": "核验反哺", "level": OK, "msg": msg})
     except sqlite3.Error:
         pass
 
@@ -220,8 +273,10 @@ def run_checks(conn, proxy_probe=None) -> list[dict]:
         else:
             last_h = _hours_since(_parse_iso(rows[0]["created_at"]))
             if last_h is not None and last_h > 24.0:
-                checks.append({"name": "产出质量", "level": CRIT,
-                               "msg": f"最近一次全量榜 {rows[0]['created_at'][:16]}（距今 {last_h:.0f}h > 24h）——榜单产出断供"})
+                # 2026-09-28 判决：留白/无产出是度量仪器待重设计，不判产品失败
+                # （不再 CRIT、不动退出码；证据仍记录在此供仪器重设计参考）
+                checks.append({"name": "产出质量", "level": INFO,
+                               "msg": f"最近一次全量榜 {rows[0]['created_at'][:16]}（距今 {last_h:.0f}h > 24h）——榜单产出断供（仪器待重设计）"})
             else:
                 per_day: dict[str, int] = {}
                 for r in rows:  # 倒序遍历，每天首次遇到 = 当天最新一条
@@ -230,8 +285,8 @@ def run_checks(conn, proxy_probe=None) -> list[dict]:
                 recent = sorted(per_day, reverse=True)[:3]
                 zeros = sum(1 for d in recent if per_day[d] == 0)
                 if len(recent) >= 3 and zeros >= 3:
-                    checks.append({"name": "产出质量", "level": CRIT,
-                                   "msg": f"连续 {zeros} 个产榜日 alive=0——系统空转（活着但没产出，宪法 §〇.1）"})
+                    checks.append({"name": "产出质量", "level": INFO,
+                                   "msg": f"连续 {zeros} 个产榜日 alive=0——留白（仪器待重设计，非产品失败；2026-09-28 判决）"})
                 else:
                     latest = per_day[recent[0]] if recent else 0
                     checks.append({"name": "产出质量", "level": OK,

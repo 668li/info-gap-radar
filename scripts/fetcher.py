@@ -824,6 +824,146 @@ def fetch_reddit_comments(json_url: str, top_n: int = 3) -> str | None:
     return " | ".join(picked) if picked else None
 
 
+# ---------------- 抓取水位线回捞（TG/Discourse，2026-09-28 W3）----------------
+# 背景：实际扫描间隔均值 27.9h、最长 322h，TG 只抓单页最新 ~20 帖（parse_telegram_web）、
+# Discourse 只取 latest.json 第一页——凡 24h 内滚出页一的线报永久漏掉且不可发现。
+# 按源记录 last seen id（t_fetch_watermark），跨度超一页时翻页回捞：上限 3 页/源/次
+# （禁无限翻页）；回捞 URL 走 fetch_http（SSRF 防护 + _pace_host 同域节流自然生效）；
+# 回捞失败不阻断页一主抓。
+
+TG_BACKFILL_MAX_PAGES = 3
+DISCOURSE_BACKFILL_MAX_PAGES = 3
+#: Discourse latest.json 单页 topic 数（官方默认 PER_PAGE=30），作回捞触发阈值
+DISCOURSE_PAGE_SIZE = 30
+
+
+def get_watermark(conn, source_id: int) -> int | None:
+    """读源水位线（last seen 消息/主题 id）；无记录返 None。"""
+    row = conn.execute(
+        "SELECT last_seen_id FROM t_fetch_watermark WHERE source_id=?",
+        (source_id,),
+    ).fetchone()
+    return int(row["last_seen_id"]) if row else None
+
+
+def set_watermark(conn, source_id: int, last_seen_id: int) -> None:
+    """推进源水位线（幂等 upsert）。不 commit——与 _store_items 同事务，
+    由 run_scan 统一提交（回捞条目与水位线原子落库，断电不丢不虚标）。"""
+    conn.execute(
+        """
+        INSERT INTO t_fetch_watermark (source_id, last_seen_id)
+        VALUES (?,?)
+        ON CONFLICT(source_id) DO UPDATE SET
+            last_seen_id=excluded.last_seen_id,
+            updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        """,
+        (source_id, int(last_seen_id)),
+    )
+
+
+def _tg_msg_num(item: dict) -> int | None:
+    """TG 条目永久链接 https://t.me/<ch>/<num> → 帖子 id；解析失败返 None。"""
+    m = re.search(r"t\.me/[\w\-]+/(\d+)", item.get("url") or "")
+    return int(m.group(1)) if m else None
+
+
+def _discourse_topic_num(item: dict) -> int | None:
+    """Discourse 条目 url .../t/<slug>/<tid> → topic id；解析失败返 None。"""
+    m = re.search(r"/t/[^/]+/(\d+)", item.get("url") or "")
+    return int(m.group(1)) if m else None
+
+
+def _append_query_param(url: str, key: str, value) -> str:
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}{key}={value}"
+
+
+def _advance_watermark(conn, source: dict, items: list[dict], num_fn) -> None:
+    """落库成功后把水位线推进到本轮最大 id（无一条可解析时不动，防误标）。"""
+    nums = [n for n in (num_fn(it) for it in items) if n is not None]
+    if nums:
+        set_watermark(conn, source["id"], max(nums))
+
+
+def telegram_web_backfill(conn, source: dict, base_url: str,
+                          page1_items: list[dict], fetch_fn=None) -> list[dict]:
+    """TG 水位线回捞：页一最旧帖与水位线之间还有未见的帖子时，用
+    t.me/s/<channel>?before=<id> 向前翻页补抓（上限 TG_BACKFILL_MAX_PAGES）。
+
+    首跑无水位线 → 不回捞（避免整段历史灌库），水位线由调用方落库后推进。
+    返回回捞到的条目，调用方与页一 items 合并后统一走 _store_items 去重落库。
+    """
+    if fetch_fn is None:
+        fetch_fn = fetch_http  # 调用时解析（默认参数会在定义期捕获，mock.patch 失效）
+    wm = get_watermark(conn, source["id"])
+    if wm is None:
+        return []
+    mch = re.search(r"t\.me/s/([\w\-]+)", base_url)
+    if not mch:
+        return []
+    page1_nums = [n for n in (_tg_msg_num(it) for it in page1_items) if n is not None]
+    if not page1_nums:
+        return []
+    cursor = min(page1_nums)
+    if cursor - 1 <= wm:
+        return []  # 页一已覆盖到水位线，无缺口
+    items: list[dict] = []
+    for _ in range(TG_BACKFILL_MAX_PAGES):
+        page_url = _append_query_param(f"https://t.me/s/{mch.group(1)}", "before", cursor)
+        try:
+            content, _enc, _status = fetch_fn(page_url)
+        except Exception:
+            break  # 回捞失败不阻断主抓（页一已到手）
+        page_items = parse_telegram_web(content, page_url)
+        older = [it for it in page_items
+                 if (n := _tg_msg_num(it)) is not None and wm < n < cursor]
+        if not older:
+            break
+        items.extend(older)
+        new_min = min(_tg_msg_num(it) for it in older)
+        if new_min - 1 <= wm:
+            break  # 已追平水位线
+        cursor = new_min
+    return items
+
+
+def discourse_json_backfill(conn, source: dict, base_url: str,
+                            page1_items: list[dict], fetch_fn=None) -> list[dict]:
+    """Discourse 水位线回捞：latest.json 按活跃度排序、topic id 无单调保证，
+    用「页一最大 topic id − 水位线 ≥ 一页容量」做保守触发（跨度内 id 消耗满一页，
+    必有新 topic 被挤出页一），?page=N 顺序追看（上限 DISCOURSE_BACKFILL_MAX_PAGES）。
+
+    首跑无水位线 → 不回捞；水位线由调用方落库后推进到本轮最大 id。
+    """
+    if fetch_fn is None:
+        fetch_fn = fetch_http  # 调用时解析（默认参数会在定义期捕获，mock.patch 失效）
+    wm = get_watermark(conn, source["id"])
+    if wm is None:
+        return []
+    page1_nums = [n for n in (_discourse_topic_num(it) for it in page1_items) if n is not None]
+    if not page1_nums or max(page1_nums) - wm < DISCOURSE_PAGE_SIZE:
+        return []
+    items: list[dict] = []
+    seen_urls: set[str] = set()
+    for page in range(2, DISCOURSE_BACKFILL_MAX_PAGES + 2):
+        page_url = _append_query_param(base_url, "page", page)
+        try:
+            content, _enc, _status = fetch_fn(page_url)
+        except Exception:
+            break  # 回捞失败不阻断主抓
+        page_items = parse_discourse_json(content, base_url)
+        if not page_items:
+            break
+        fresh = [it for it in page_items
+                 if (n := _discourse_topic_num(it)) is not None
+                 and n > wm and it.get("url") not in seen_urls]
+        if not fresh:
+            break  # 本页已全部是存量 topic（追平水位线）
+        seen_urls.update(it.get("url") for it in fresh)
+        items.extend(fresh)
+    return items
+
+
 # ---------------- 抓取编排 ----------------
 def parse_discourse_json(content: str, base_url: str, max_items: int = 40) -> list[dict]:
     """解析 Discourse 论坛的 latest.json / tag.json / category.json。
@@ -1570,11 +1710,21 @@ def crawl_source(conn, source: dict) -> list[dict]:
     elif stype == "DISCOURSE_JSON":
         items = parse_discourse_json(content, url)
         adapter = "DiscourseJsonAdapter"
+        # 水位线回捞（2026-09-28 W3）：id 跨度超一页时 ?page=N 追看，捡回滚出页一的新帖
+        items = items + discourse_json_backfill(conn, source, url, items)
         external_links = [{"title": it.get("title"), "url": it["url"]} for it in items if it.get("url")]
+        stored = _store_items(conn, source, stype, items, adapter, external_links, enc, status)
+        _advance_watermark(conn, source, items, _discourse_topic_num)
+        return stored
     elif stype == "TELEGRAM_WEB":
         items = parse_telegram_web(content, url)
         adapter = "TelegramWebAdapter"
+        # 水位线回捞（2026-09-28 W3）：跨度超一页时 ?before= 向前翻页，捡回滚出页一的线报
+        items = items + telegram_web_backfill(conn, source, url, items)
         external_links = [{"title": it.get("title"), "url": it["url"]} for it in items if it.get("url")]
+        stored = _store_items(conn, source, stype, items, adapter, external_links, enc, status)
+        _advance_watermark(conn, source, items, _tg_msg_num)
+        return stored
     elif stype == "INTEL_LIST":
         items = parse_intel_list(content, url)
         adapter = "IntelListAdapter"
@@ -1691,8 +1841,12 @@ def run_scan(conn, limit: int | None = None, source_id: int | None = None, dry_r
             if last is None or (now - last).total_seconds() / 60.0 > iv:
                 due.append(s)
         if mab_order and due:
-            import mab
-            due = mab.ucb_rank(conn, due)
+            # ADR 0006（2026-09-29 P2）：act 破零前 MAB 排序冻结——act=0 时
+            # 奖励分母为零，UCB 只是装饰（默认顺序回退）。
+            import db as _db
+            if not _db.frozen_no_reward(conn):
+                import mab
+                due = mab.ucb_rank(conn, due)
         sources = due
         if not sources:
             return {"sources": 0, "success": 0, "fail": 0, "new_items": 0, "skipped_interval": True}

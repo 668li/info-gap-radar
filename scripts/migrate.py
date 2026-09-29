@@ -24,12 +24,13 @@ import json
 import re
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from db import DEFAULT_DB_PATH, get_connection, PROFILE_DEFAULT
 import channels
 import manual
+import welfare_enrich
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE_FILE = ROOT / "data" / "state.jsonl"
@@ -442,6 +443,56 @@ def seed_cross_circle_incremental(conn) -> int:
     return inserted
 
 
+# ============ 存量清洗：welfare_expiry 相对词/散文 → ISO（2026-09-28 第八轮）============
+
+def backfill_welfare_expiry(conn) -> dict:
+    """把存量 welfare_expiry 里的相对词/中文散文换算为 ISO 绝对日期（幂等）。
+
+    规格「截止时间进数据模型」：字段只允许空或 ISO（welfare_enrich.ensure_iso_expiry
+    守卫）。存量事故：非空 27 条里 5 条「N天」相对词（#204/#493/#168/#674/#1373）
+    在渲染层永不过期，另有「截止时间：2026年9月30日」类散文与 #1285 核验批注。
+    换算基准：welfare_enriched_at 日期（相对词是富化抓正文时的观测，该时刻最接近
+    文案起点；#204「3天」富化于 2026-09-25 → 2026-09-28），缺失回退 created_at。
+    无从换算的散文/批注置 NULL（不猜——#1285 批注不得再变截止）。
+    幂等：ISO/空行跳过，重跑零变更。返回 {"converted": {id: {...}}, "nulled": {id: raw}}。"""
+    rows = conn.execute(
+        "SELECT id, welfare_expiry, welfare_enriched_at, created_at FROM t_topic "
+        "WHERE deleted = 0 AND welfare_expiry IS NOT NULL AND welfare_expiry != ''"
+    ).fetchall()
+    converted: dict[str, dict] = {}
+    nulled: dict[str, str] = {}
+    for r in rows:
+        raw = r["welfare_expiry"]
+        if welfare_enrich.is_iso_expiry(raw):
+            continue  # 已是 ISO：幂等跳过
+        base = None
+        for ts in (r["welfare_enriched_at"], r["created_at"]):
+            try:
+                base = date.fromisoformat(str(ts)[:10])
+                break
+            except ValueError:
+                continue
+        iso = welfare_enrich.normalize_welfare_expiry(raw, base)
+        if iso:
+            conn.execute("UPDATE t_topic SET welfare_expiry = ? WHERE id = ?",
+                         (iso, r["id"]))
+            converted[str(r["id"])] = {"raw": raw, "iso": iso,
+                                       "base": base.isoformat() if base else None}
+        else:
+            conn.execute("UPDATE t_topic SET welfare_expiry = NULL WHERE id = ?",
+                         (r["id"],))
+            nulled[str(r["id"])] = raw
+    if converted or nulled:
+        # 换算全程留痕（t_audit_log）：raw→iso/NULL 可回溯，原文仍在 welfare_struct
+        conn.execute(
+            "INSERT INTO t_audit_log (profile_id, actor, action, target_type, target_id, detail)"
+            " VALUES (?, 'system', 'backfill_welfare_expiry', 'table', 't_topic', ?)",
+            (PROFILE_DEFAULT, _json_dumps({"converted": converted, "nulled": nulled})),
+        )
+        conn.commit()
+    return {"converted": converted, "nulled": nulled}
+
+
 def reset_tables(conn):
     """迁移前清空可重建表（IC-05 一次性全量迁移语义）。"""
     conn.execute("PRAGMA foreign_keys = OFF")
@@ -517,4 +568,18 @@ def main(force: bool = False):
 
 
 if __name__ == "__main__":
-    main(force="--force" in sys.argv)
+    if "--backfill-expiry" in sys.argv:
+        # 非破坏性存量清洗（2026-09-28 第八轮）：welfare_expiry 相对词/散文 → ISO/NULL，
+        # 幂等可重跑；与 main() 的破坏性重置无关，不走 --force 闸。
+        c = get_connection()
+        try:
+            res = backfill_welfare_expiry(c)
+            print(f"[migrate] welfare_expiry 存量回填: 换算 {len(res['converted'])} 条 / 置空 {len(res['nulled'])} 条")
+            for tid, v in res["converted"].items():
+                print(f"  #{tid}: {v['raw']!r} -> {v['iso']}（基准 {v['base']}）")
+            for tid, raw in res["nulled"].items():
+                print(f"  #{tid}: {raw!r} -> NULL（散文/批注不猜）")
+        finally:
+            c.close()
+    else:
+        main(force="--force" in sys.argv)

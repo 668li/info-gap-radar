@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import sys
 import urllib.parse
 from pathlib import Path
 
@@ -23,6 +24,23 @@ DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "radar_live.
 
 # 全项目统一隔离字段默认值（单用户形态：default 画像）
 PROFILE_DEFAULT = "default"
+
+
+def force_utf8_stdio() -> None:
+    """stdout/stderr 统一 UTF-8（计划任务链路 GBK 兜底，2026-09-28 W3）。
+
+    背景计划任务控制台默认 GBK：radar/digest/enrich 输出链的 CJK+emoji print
+    直接 UnicodeEncodeError exit=1（reports/heartbeat_task.log 首跑事故）。
+    PYTHONIOENCODING 由 scheduled_heartbeat.ps1 设置，本函数是第二道保险——
+    在 GBK 控制台直接手动跑也不再崩（显示可能为替代符）。
+    放数据层：radar / scheduled_mode / welfare_enrich 均已 import db，不引新环。
+    reconfigure 仅文本流支持；非文本流或旧实现静默跳过。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
 
 
 def get_connection(db_path: str | os.PathLike = DEFAULT_DB_PATH) -> sqlite3.Connection:
@@ -40,6 +58,33 @@ def get_connection(db_path: str | os.PathLike = DEFAULT_DB_PATH) -> sqlite3.Conn
         conn.execute("ALTER TABLE t_topic ADD COLUMN est_value_cny REAL DEFAULT NULL")
     except sqlite3.OperationalError:
         pass
+    # act 破零（2026-09-29 P0）：t_interaction.reason 落库——record_event 此前接受
+    # reason 参数但 INSERT 不写（静默丢失），幂等来源去重（act 收件箱）依赖本列。
+    try:
+        conn.execute("ALTER TABLE t_interaction ADD COLUMN reason TEXT DEFAULT NULL")
+    except sqlite3.OperationalError:
+        pass
+    # 核验反哺（2026-09-29 P1）：源级核验计数——confirmed/claimed_out 计 ok，
+    # downgraded 计 fake；rent_policy 据此提前 PAUSE 假羊毛源（ADR 0006 前置）。
+    try:
+        conn.execute("ALTER TABLE t_source ADD COLUMN verified_ok_count INTEGER NOT NULL DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        conn.execute("ALTER TABLE t_source ADD COLUMN verified_fake_count INTEGER NOT NULL DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    # 抓取水位线表（幂等建表，2026-09-28 W3）——radar.py scan 不跑 init_db，
+    # 快速扫路径也要有表；DDL 与 SCHEMA_STATEMENTS 尾部的 WATERMARK_DDL 相同，勿单边修改
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS t_fetch_watermark (
+          source_id INTEGER PRIMARY KEY REFERENCES t_source(id),
+          last_seen_id INTEGER NOT NULL,
+          updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        )
+        """
+    )
     return conn
 
 
@@ -67,6 +112,21 @@ def set_config(conn, key: str, value: str, profile: str = PROFILE_DEFAULT) -> No
         (profile, key, value),
     )
     conn.commit()
+
+
+# ---- ADR 0006 冻结开关（2026-09-29 P2：act 破零前冻结无奖励机制）----
+FREEZE_NO_REWARD_KEY = "adr0006_freeze_no_reward"
+
+
+def frozen_no_reward(conn) -> bool:
+    """act<10 条/30 天期间冻结无奖励机制（frontier 生成/播种、MAB 排序、explore 派单）。
+
+    act=0 时这些机制的奖励分母为零，运行只是装饰（实证：explore 五周零完成、
+    frontier 假设 95% 永久 pending、MAB 是排序装饰）。默认冻结（key 未写即
+    冻结）；显式写 'off' 才解冻——act 破零后由用户批准，与 ADR 0001
+    「删除权在用户」同构。冻结=不删码不进新测试（ADR 0001 冻结语义）。
+    """
+    return (get_config(conn, FREEZE_NO_REWARD_KEY) or "").strip().lower() != "off"
 
 
 # ---- 域名规范化工具（开放世界探索 / 评分首现加成共用，置于数据层避免导入环）----
@@ -117,6 +177,19 @@ def registrable_domain(domain: str) -> str:
 # 核心表（T01/T02/T03/T04/T05/T06/T12/T14/T18）完整字段；其余紧凑但可用。
 # T19/T20/T21：开放世界探索（信源自举 / 探索任务 / 反常信号），2026-08-09 新增。
 
+# ============ T23 抓取水位线（fetcher TG/Discourse 回捞，2026-09-28 W3）============
+# 单源一行：该信源 last seen 的消息/主题 id。crawl_source 据此判定「滚出页一」
+# 的跨度并用 ?before=/?page= 翻页回捞（上限 3 页/源/次）。除 SCHEMA_STATEMENTS
+# （init_db 契约：新库开箱即全表）外，get_connection 也执行同一条幂等 DDL 兜底——
+# radar.py scan 不跑 init_db，快速扫路径也要有表（同 est_value_cny 加列先例）。
+WATERMARK_DDL = """
+CREATE TABLE IF NOT EXISTS t_fetch_watermark (
+  source_id INTEGER PRIMARY KEY REFERENCES t_source(id),
+  last_seen_id INTEGER NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+)
+"""
+
 SCHEMA_STATEMENTS: list[str] = [
     # ============ T01 信源表（完整） ============
     """
@@ -139,6 +212,8 @@ SCHEMA_STATEMENTS: list[str] = [
       extra_config TEXT DEFAULT NULL,
       channel_type VARCHAR(30) DEFAULT NULL,
       last_rent_paid TEXT DEFAULT NULL,
+      verified_ok_count INTEGER NOT NULL DEFAULT 0,
+      verified_fake_count INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
       updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
       deleted INTEGER NOT NULL DEFAULT 0,
@@ -567,6 +642,9 @@ SCHEMA_STATEMENTS: list[str] = [
     """,
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_wool_shadow_topic_date "
     "ON t_wool_shadow (profile_id, topic_id, run_date)",
+
+    # ============ T23 抓取水位线（fetcher 回捞，2026-09-28 W3；DDL 同 get_connection 兜底）============
+    WATERMARK_DDL,
 ]
 
 
@@ -614,6 +692,7 @@ def init_db(db_path: str | os.PathLike = DEFAULT_DB_PATH) -> int:
                 topic_id INTEGER DEFAULT NULL REFERENCES t_topic(id),
                 legacy_item_id VARCHAR(16) DEFAULT NULL,
                 event_type VARCHAR(20) NOT NULL,
+                reason TEXT DEFAULT NULL,
                 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
             )"""
         )

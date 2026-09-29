@@ -33,16 +33,39 @@ def _days_since(iso_date: str | None, today: date) -> int:
         return 9999
 
 
+# 假源提前 PAUSE 阈值（2026-09-29 P1 核验反哺）：核验是真值回流，fake 占比
+# 高的源在"零交租宽限期"之前就该停——它不是没产出，是在产假货。
+FAKE_MIN_COUNT = 3
+FAKE_MIN_RATIO = 0.5
+
+
 def evaluate(conn, grace_days: int = 14) -> list[dict]:
-    """评估应交租（待 PAUSE）的 ACTIVE 信源。只读，不修改。"""
+    """评估应交租（待 PAUSE）的 ACTIVE 信源。只读，不修改。
+
+    两类候选：
+    - 零交租：至少交过一次租、之后沉默超 grace_days（原判定，NULL 豁免防误杀）。
+    - 假货源（2026-09-29 P1 核验反哺）：核验计数 fake ≥ FAKE_MIN_COUNT 且
+      fake/(ok+fake) > FAKE_MIN_RATIO——不豁免 last_rent_paid（假货不因热身期
+      免检），reason 字段区分两类，审计留痕各归其位。
+    """
     today = date.today()
     rows = conn.execute(
-        """SELECT id, name, channel_type, priority, last_rent_paid, created_at
+        """SELECT id, name, channel_type, priority, last_rent_paid, created_at,
+                  verified_ok_count, verified_fake_count
            FROM t_source WHERE profile_id=? AND status='ACTIVE'""",
         (PROFILE_DEFAULT,),
     ).fetchall()
     out: list[dict] = []
-    for sid, name, ch, prio, lrp, created in rows:
+    for sid, name, ch, prio, lrp, created, v_ok, v_fake in rows:
+        v_ok = v_ok or 0
+        v_fake = v_fake or 0
+        if v_fake >= FAKE_MIN_COUNT and v_fake > FAKE_MIN_RATIO * (v_ok + v_fake):
+            out.append(dict(
+                id=sid, name=name, channel_type=ch, priority=prio,
+                last_rent_paid=lrp, age_days=_days_since(lrp, today),
+                reason=f"假货源：核验 {v_fake} 假 / {v_ok} 真（fake 占比超阈值）",
+            ))
+            continue
         if lrp is None:
             continue  # 从未交租 → 豁免（防首跑误杀）
         age = _days_since(lrp, today)
@@ -50,13 +73,17 @@ def evaluate(conn, grace_days: int = 14) -> list[dict]:
             out.append(dict(
                 id=sid, name=name, channel_type=ch, priority=prio,
                 last_rent_paid=lrp, age_days=age,
+                reason=f"零交租：距上次产出 {age} 天（宽限 {grace_days} 天）",
             ))
     out.sort(key=lambda x: -x["age_days"])
     return out
 
 
-def apply_pause(conn, ids: list[int]) -> int:
-    """将候选信源（仅 ACTIVE）置 PAUSED，并写审计留痕。返回暂停条数。"""
+def apply_pause(conn, ids: list[int], reasons: dict | None = None) -> int:
+    """将候选信源（仅 ACTIVE）置 PAUSED，并写审计留痕。返回暂停条数。
+
+    reasons: id → 候选理由（零交租/假货源），随审计留痕；缺省用零交租文案。
+    """
     if not ids:
         return 0
     n = 0
@@ -66,10 +93,11 @@ def apply_pause(conn, ids: list[int]) -> int:
         )
         if cur.rowcount:
             n += 1
+            detail = (reasons or {}).get(sid) or "连续多日未交付福利/S/A 租金，自动 PAUSE"
             conn.execute(
                 """INSERT INTO t_audit_log (profile_id, actor, action, target_type, target_id, detail)
                    VALUES (?, 'system', 'rent_pause', 'source', ?, ?)""",
-                (PROFILE_DEFAULT, str(sid), "连续多日未交付福利/S/A 租金，自动 PAUSE"),
+                (PROFILE_DEFAULT, str(sid), detail),
             )
     conn.commit()
     return n

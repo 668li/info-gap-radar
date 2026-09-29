@@ -79,5 +79,30 @@ class TestDecideStatus(unittest.TestCase):
         self.assertEqual(welfare_enrich._decide_status(ex), "已领完")
 
 
+class TestWriteStatusGate(unittest.TestCase):
+    """ADR 0004 收口（2026-09-28 判决）：ai_search 人工口等未实抓正文不得直写「可领」。
+
+    run() 唯一写库点经 _write_status：正文为空/缺失一律「信息不足」留待核验；
+    实抓正文路径（probe/jina）判定照旧。"""
+
+    def test_title_only_never_claimable(self):
+        # ai_search ingest 的标题/摘要文本（未实抓正文）就算满是领取词/兑换码也不得「可领」
+        title_like = "学生认证免费领取 50 元代金券，注册即送，兑换码 ABCD1234"
+        ex = welfare_enrich.extract_welfare(title_like)
+        self.assertEqual(welfare_enrich._decide_status(ex), "可领",
+                         "前置：该文本若被当正文用本会判可领——收口闸必须拦住")
+        for empty in ("", None, "   \n  "):
+            self.assertEqual(welfare_enrich._write_status(empty, ex), "信息不足")
+
+    def test_real_body_still_decides(self):
+        # 实抓正文不受收口影响：与 _decide_status 判定一致
+        body = ("打开 App 找到活动中心即可领取，活动时间 2026/7/20 至 2026/9/30。"
+                "领取链接: https://cloud.example.com/activity")
+        ex = welfare_enrich.extract_welfare(body)
+        self.assertEqual(welfare_enrich._write_status(body, ex),
+                         welfare_enrich._decide_status(ex))
+        self.assertEqual(welfare_enrich._write_status(body, ex), "可领")
+
+
 if __name__ == "__main__":
     unittest.main()
