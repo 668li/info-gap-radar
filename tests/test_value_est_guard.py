@@ -43,6 +43,14 @@ class TestTextCnyCap(unittest.TestCase):
         self.assertEqual(value_est.estimate_value_cny("新用户送 500 元代金券"), 500.0)
         self.assertEqual(value_est.estimate_value_cny("实名认证领 16 元券"), 16.0)
 
+    def test_enterprise_tier_excluded(self):
+        """2026-09-30 用户打脸轮（#176 事故）：多档金额 max 取到企业档虚标 ¥500。
+
+        学生认证送50元+企业认证送500元 → 只认个人可及档 = ¥50。"""
+        ev = value_est.estimate_value_cny(
+            "硅基流动：9B以下模型永久免费+学生认证送50元+企业认证送500元")
+        self.assertEqual(ev, 50.0)
+
     def test_token_math_uncapped(self):
         # 30 亿 token ≈ ¥300（锚 0.1/1M）——token 口径不受现金封顶影响
         self.assertEqual(value_est.estimate_value_cny("开通即送 30 亿 Token"), 300.0)

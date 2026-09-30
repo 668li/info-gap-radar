@@ -199,10 +199,17 @@ def _behavior_labels(conn) -> dict[int, dict]:
     neg_purity = feedback_engine.NEGATIVE - {"过期", "已失效"}
     last_fb: dict[int, str] = {}
     for row in conn.execute(
-        """SELECT f.topic_id, f.feedback FROM t_feedback f
+        """SELECT f.topic_id, f.feedback, f.reason FROM t_feedback f
            JOIN t_topic t ON t.id = f.topic_id
            WHERE t.deleted = 0 AND f.topic_id IS NOT NULL ORDER BY f.rowid"""
     ):
+        # ADR 0010 L3 反馈闭环消毒（2026-09-30）：机器核验行（apply_verification
+        # 写入、reason 带 verify: 前缀）是机器自评不是行为真值——「可领→有用」
+        # 会把页面可达伪装成用户认可，污染 gold=select 侧（0930 实验：t1373/
+        # t425/t168/t204 等污染源全部来自 auto-verify）。历史行保留不删（冻结
+        # 删除政策），只在此消费端排除；人工真值通道 = act 回执 + feedback CLI。
+        if (row["reason"] or "").startswith("verify:"):
+            continue
         last_fb[row["topic_id"]] = row["feedback"]   # 同条目多反馈取最新（rowid 递增）
     for tid, fb in last_fb.items():
         if tid in labels:
@@ -491,6 +498,143 @@ def evaluate(conn) -> dict:
 
 
 # ============ 影子层消费（wool_shadow.shadow_report ④ 段挂钩） ============
+def judge_version() -> str:
+    """判定器提示词版本（sha256 前 16 位）——提示词一改版本自动变，同 gate_version 纪律。"""
+    import wool_judge
+    return hashlib.sha256(wool_judge.JUDGE_SYSTEM.encode("utf-8")).hexdigest()[:16]
+
+
+def _judge_user_text(rec: dict) -> str:
+    """金标条目 → 判定器输入（标题+来源+补充，与 v2 校准实验同口径；金标无
+    howto/expiry 字段，等价于生产的最差信息面）。"""
+    user = f"标题：{rec['title']}\n来源：{rec.get('source_name') or '未知'}"
+    if rec.get("summary"):
+        user += f"\n补充：{str(rec['summary'])[:400]}"
+    return user
+
+
+def evaluate_judge(conn) -> dict:
+    """LLM 判定器 × 金标集 → precision/recall/accuracy + 错例清单（ADR 0010）。
+
+    与 evaluate()（词表闸重放）同一份考卷、同一套指标口径——两把尺子同台对比。
+    区别：判定器走 API（temperature=0，每条一次调用，金标 148 条≈几毛钱），
+    单条调用失败不计入指标、按错误数如实呈现。报告落 reports/gate_eval_judge_日期.md。
+    版本=提示词哈希（judge_version），提示词一改数字重跑，跨版本不可直接比。"""
+    import wool_judge
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    version = judge_version()
+    items, lstats = load_gold()
+    labeled = [r for r in items if r.get("gold") in GOLD_VALUES]
+    either = [r for r in labeled if r["gold"] == "either"]
+    judged = [r for r in labeled if r["gold"] != "either"]
+    if not judged:
+        raise ValueError(
+            "金标注无可判条目——先跑 radar.py gate-eval --export，补标后 gate-eval --import")
+    sel = [r for r in judged if r["gold"] == "select"]
+    rej = [r for r in judged if r["gold"] == "reject"]
+
+    def _work(rec: dict) -> tuple[dict, bool | None]:
+        try:
+            v = wool_judge.judge_one(_judge_user_text(rec))
+            return rec, bool(v["admit"])
+        except Exception:
+            return rec, None   # API 抖动：不计指标，下方如实计数
+
+    results: list[tuple[dict, bool | None]] = []
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        futs = [ex.submit(_work, rec) for rec in judged]
+        for f in as_completed(futs):
+            results.append(f.result())
+    results.sort(key=lambda p: str(p[0].get("case_id") or ""))
+    n_err = sum(1 for _, a in results if a is None)
+    scored = [(rec, a) for rec, a in results if a is not None]
+
+    tp = sum(1 for rec, a in scored if rec["gold"] == "select" and a)
+    fn_pairs = [(rec,) for rec, a in scored if rec["gold"] == "select" and not a]
+    tn = sum(1 for rec, a in scored if rec["gold"] == "reject" and not a)
+    fp_pairs = [(rec,) for rec, a in scored if rec["gold"] == "reject" and a]
+    precision = tp / (tp + len(fp_pairs)) if (tp + len(fp_pairs)) else None
+    recall = tp / len(sel) if sel else None
+    accuracy = (tp + tn) / len(scored) if scored else None
+
+    by_src: dict[str, dict] = {}
+    for rec, a in scored:
+        d = by_src.setdefault(rec.get("label_source") or "?",
+                              {"n": 0, "tp": 0, "fn": 0, "tn": 0, "fp": 0})
+        d["n"] += 1
+        if rec["gold"] == "select":
+            d["tp" if a else "fn"] += 1
+        else:
+            d["tn" if not a else "fp"] += 1
+
+    today = _today()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", today):
+        raise ValueError(f"日期格式异常: {today!r}")
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = REPORT_DIR / f"gate_eval_judge_{today}.md"
+    lines = [
+        f"# 判定器校准报告 · {today}",
+        "",
+        f"- judge_version=`{version}`（提示词 sha256 前 16 位，一改自动变，跨版本不可直接比）",
+        f"- 模型：{wool_judge.JUDGE_MODEL} · temperature=0 · 输入=标题+来源+补充（金标最差信息面）",
+        f"- 金标注：{GOLD_PATH} · 解析 {lstats['loaded']} 行；判定 {len(scored)} 条"
+        f"（select {len(sel)} + reject {len(rej)}）· API 失败 {n_err} 条不计指标；"
+        f"either（两可）{len(either)} 条不计入",
+        f"- 对照：同日词表闸基线见 gate_eval_{today}.md（同一份考卷）",
+        "",
+        "## 指标", "",
+        f"- precision **{_fmt_ratio(precision)}**（正确收 {tp} / 误放 {len(fp_pairs)}）",
+        f"- recall **{_fmt_ratio(recall)}**（正确收 {tp} / 漏收 {len(fn_pairs)}）",
+        f"- accuracy **{_fmt_ratio(accuracy)}**",
+        "",
+        "## 分血统（ai 弱标注数字不得与行为真值混读）", "",
+        "| label_source | n | 正确收 | 漏收 | 正确拒 | 误放 |", "|---|---|---|---|---|---|",
+    ]
+    for s in sorted(by_src):
+        d = by_src[s]
+        lines.append(f"| {s} | {d['n']} | {d['tp']} | {d['fn']} | {d['tn']} | {d['fp']} |")
+    lines += ["", f"## 漏收错例（gold=select 被拒——召回盲区）共 {len(fn_pairs)} 条", ""]
+    for (rec,) in fn_pairs:
+        lines.append(f"- {rec.get('case_id') or '?'} [{rec.get('label_source') or '?'}] "
+                     f"{str(rec['title'])[:60]}")
+    lines += ["", f"## 误放错例（gold=reject 被放行——噪声漏网）共 {len(fp_pairs)} 条", ""]
+    for (rec,) in fp_pairs:
+        lines.append(f"- {rec.get('case_id') or '?'} [{rec.get('label_source') or '?'}] "
+                     f"{str(rec['title'])[:60]}")
+    lines += ["", f"## either（两可，不计指标）共 {len(either)} 条", ""]
+    for rec in either:
+        lines.append(f"- {rec.get('case_id') or '?'} {str(rec['title'])[:60]}")
+    lines.append("")
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+
+    detail = {
+        "judge_version": version, "model": wool_judge.JUDGE_MODEL,
+        "judged": len(scored), "api_err": n_err, "select_n": len(sel),
+        "reject_n": len(rej), "either_n": len(either),
+        "precision": round(precision, 4) if precision is not None else None,
+        "recall": round(recall, 4) if recall is not None else None,
+        "accuracy": round(accuracy, 4) if accuracy is not None else None,
+        "fn": len(fn_pairs), "fp": len(fp_pairs),
+        "by_label_source": {s: dict(d) for s, d in by_src.items()},
+    }
+    conn.execute(
+        "INSERT INTO t_audit_log (profile_id, actor, action, target_type, target_id, detail) "
+        "VALUES (?, 'agent', 'judge_eval', 'report', ?, ?)",
+        (PROFILE_DEFAULT, str(out_path), json.dumps(detail, ensure_ascii=False)),
+    )
+    conn.commit()
+    return {
+        "version": version, "report_path": str(out_path), "api_err": n_err,
+        "metrics": {
+            "judged": len(scored), "select_n": len(sel), "reject_n": len(rej),
+            "either_n": len(either), "precision": precision, "recall": recall,
+            "accuracy": accuracy, "fn_n": len(fn_pairs), "fp_n": len(fp_pairs),
+        },
+        "detail": detail,
+    }
+
+
 def gold_samples(max_samples: int = GOLD_MAX_SAMPLES) -> list[tuple[str, bool]]:
     """金标注 → [(title, is_wool)]：select→True、reject→False、either 跳过。"""
     items, _ = load_gold()

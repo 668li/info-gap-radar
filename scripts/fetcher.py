@@ -1554,6 +1554,51 @@ def page_watch_crawl(conn, source: dict) -> list[dict]:
     return _store_items(conn, source, "WEB_PAGE_WATCH", items, "PageWatchAdapter", [], enc, status)
 
 
+# ============ 结构指纹采样（2026-09-29 ADR 0009 信源死亡熔断） ============
+# HTML 系通道抓取成功即采「标签骨架哈希」存 t_source.extra_config；骨架突变
+# （改版/换模板/反爬换壳）时间戳记 structure_changed_at，供 source_health 判
+# 「结构突变」信号。只采标签不吃正文——正文日更而骨架稳定是常态。
+STRUCT_HASH_TYPES = frozenset({
+    "HTML_LIST", "GITHUB_TRENDING", "BILIBILI_POPULAR", "TOHUB",
+    "REBANG", "TELEGRAM_WEB", "INTEL_LIST",
+})
+
+
+def structure_signature(html: str) -> str:
+    """页面结构指纹：剥脚本/样式/注释/文本节点/属性后的标签骨架哈希前 16 位。
+
+    用 sha256 非 sha1（Mimosa 弱算法硬闸）；此处只做变更检测，不承载安全语义。"""
+    s = re.sub(r"(?is)<(script|style|svg|noscript)\b.*?</\1\s*>", " ", html)
+    s = re.sub(r"(?s)<!--.*?-->", " ", s)
+    s = re.sub(r"(?s)>[^<]*<", "><", s)
+    s = re.sub(r"(?i)<([a-z][a-z0-9]*)[^<>]*>", r"<\1>", s)
+    return hashlib.sha256(s.encode("utf-8", "ignore")).hexdigest()[:16]
+
+
+def _update_structure_hash(conn, source_id: int, sig: str) -> None:
+    """把本次结构指纹写回 t_source.extra_config（读改写，保留 search_query 等既有键）。
+
+    extra_config 从库现读而非调用方 dict——扫描批内 source dict 可能是入批时的
+    陈旧快照，以库内最新值为准才算得出「上一次 vs 这一次」的突变。"""
+    row = conn.execute(
+        "SELECT extra_config FROM t_source WHERE id=?", (source_id,)).fetchone()
+    try:
+        cfg = json.loads((row["extra_config"] if row else None) or "{}")
+        if not isinstance(cfg, dict):
+            cfg = {}
+    except (ValueError, TypeError):
+        cfg = {}
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    if cfg.get("structure_hash") and cfg["structure_hash"] != sig:
+        cfg["structure_changed_at"] = now_iso
+    cfg["structure_hash"] = sig
+    cfg["structure_hash_at"] = now_iso
+    conn.execute(
+        "UPDATE t_source SET extra_config=? WHERE id=?",
+        (json.dumps(cfg, ensure_ascii=False), source_id),
+    )
+
+
 def crawl_source(conn, source: dict) -> list[dict]:
     """对单条信源执行抓取，返回原始条目列表。"""
     url = source["biz_url"]
@@ -1625,6 +1670,14 @@ def crawl_source(conn, source: dict) -> list[dict]:
             (source["id"],),
         )
         return [{"_error": "empty content"}]
+
+    # 结构指纹采样（ADR 0009）：HTML 系通道成功抓到内容就采，解析成功与否都采——
+    # 「页面改版导致解析崩」正是要抓的死亡信号。采样失败不影响采集主链路。
+    if stype in STRUCT_HASH_TYPES:
+        try:
+            _update_structure_hash(conn, source["id"], structure_signature(content))
+        except Exception:
+            pass
 
     if stype in ("RSS", "ATOM"):
         items = parse_feed(content, url)
@@ -1984,8 +2037,14 @@ _TUNE_HIGH_YIELD = 40     # 近 7 天 raw 条数 ≥ 此值视为高产
 
 
 def _tune_used_today(conn) -> bool:
-    """每日一次守卫：CN 日界零点（= 前一日 16:00Z）以来已有 interval_tune 留痕即真。"""
-    threshold = (datetime.now(timezone.utc) - timedelta(hours=8)).strftime("%Y-%m-%dT16:00:00")
+    """每日一次守卫：CN 日界零点以来已有 interval_tune 留痕即真。
+
+    2026-09-29 修复：旧 `(now-8h)+T16:00` 拼接在 CN 16:00 后（UTC 08:00 后）
+    把阈值推到未来，守卫失效、同日二次调用会重复调参（间隔连续 ×2/÷2）——
+    改用 CN 零点转 UTC 的正确口径（同 welfare_enrich._verify_used_today）。"""
+    cn_tz = timezone(timedelta(hours=8))
+    day_start = datetime.now(cn_tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    threshold = day_start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
     row = conn.execute(
         "SELECT COUNT(*) AS c FROM t_audit_log WHERE action=? AND created_at >= ?",
         (TUNE_ACTION, threshold)).fetchone()

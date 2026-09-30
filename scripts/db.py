@@ -750,6 +750,24 @@ def init_db(db_path: str | os.PathLike = DEFAULT_DB_PATH) -> int:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_branch_scenario ON t_scenario_branch (scenario_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_evidence_scenario ON t_scenario_evidence (scenario_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_evidence_branch ON t_scenario_evidence (branch_id)")
+        # LLM 四要素判定器落点（ADR 0010，2026-09-30）：L0 词表粗筛放行的福利条目，
+        # 经 wool_judge 判定 {admit, confidence, what/how/amount/deadline}——
+        # admit=0 全榜移除；digest 排序消费四要素完整度。topic 级单条真相，
+        # 重跑覆盖（judged_at 刷新）。无判定条目走旧路径（冷启动不空榜）。
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS t_wool_judge (
+                topic_id INTEGER PRIMARY KEY REFERENCES t_topic(id),
+                admit INTEGER NOT NULL,
+                confidence REAL NOT NULL DEFAULT 0.0,
+                reason TEXT DEFAULT NULL,
+                what TEXT DEFAULT NULL,
+                how TEXT DEFAULT NULL,
+                amount TEXT DEFAULT NULL,
+                deadline TEXT DEFAULT NULL,
+                model VARCHAR(40) NOT NULL DEFAULT 'deepseek-chat',
+                judged_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+            )"""
+        )
         # 增量列迁移（原 _ADD_COLUMNS f-string ALTER 循环）已于 2026-09-26 移除：
         # SQLite DDL 标识符不支持参数绑定，动态拼接无法静态审计（Mimosa commit 闸拦截）。
         # 现行契约：SCHEMA_STATEMENTS 的 CREATE TABLE 即全量列定义（新库开箱即全列）；

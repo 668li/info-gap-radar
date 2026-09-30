@@ -8,10 +8,10 @@ info-gap-radar 是一个自主迭代的**项目**（目标：开源到 GitHub）
 
 ```
 # 前置：Clash 保持开启，进程设 RADAR_PROXY=http://127.0.0.1:7897
-python scripts/radar.py pipeline        # 采集（含官方页盯梢 WEB_PAGE_WATCH）→实体化→评分→闸门→心跳
+python scripts/radar.py pipeline        # 采集（含官方页盯梢 WEB_PAGE_WATCH）→实体化→评分→核验→判定器→心跳
 python scripts/radar.py doctor          # 体检；有 CRIT 立即上报用户
 # 【真值核验，每轮必跑】对当日榜单头部 ≤10 条做外部核实（2026-09-26 立项，治理"act 0/30天"）：
-#   ① 读 reports/当日羊毛全量榜.md 的置顶+前 10 条（#id + url + 领取路径）
+#   ① 读 reports/ 当日羊毛日报_*.md（无则羊毛总榜_*.md）的置顶+前 10 条（#id + url + 领取路径）
 #   ② 逐条 WebFetch/WebSearch 实地核验：URL 与内容相符？活动在期？领取路径真实存在？
 #   ③ 结论走 feedback 入库（枚举是中文）：URL 张冠李戴/查无此活动→无关；已过期/已领完→已失效；
 #      实证在期→有用。核验不了的保持 ⏳ 不动，不许凭空打标。
@@ -32,7 +32,7 @@ python scripts/radar.py doctor          # 体检；有 CRIT 立即上报用户
 #      严禁把导航页/聚合站当"发现"走 harvest 入库（2026-09-26 回测事故：9 条聚合站污染 topic 池）
 #   ⑤ 发现新官方活动页 → 加进 watchlist.json 的 watch_pages（scan 自动消费）；
 #      `frontier status` 的「盯梢建议」（no_feed 站点）人工判断后才进 watchlist，不自动改
-python scripts/radar.py digest --search   # 🐑 羊毛全量榜（默认；--legacy=旧四席）
+python scripts/radar.py digest --search   # 🐑 羊毛日报（默认，只报当天；--board=累计总榜；--legacy=旧四席）
 ```
 
 - 盯梢报警处理：scan 出现「【盯梢】…页面有更新」条目 = 对应官方页变化，agent 必须人工核查页面，把具体羊毛 ingest 并在反馈里说明。

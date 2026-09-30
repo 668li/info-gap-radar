@@ -273,6 +273,68 @@ class WoolPurityAIGate(unittest.TestCase):
         # 词边界：email/maintain 里的 "ai" 不算 AI 信号
         self.assertFalse(guards.is_ai_signal("Backup your email for free, maintain 3 copies"))
 
+    def test_gate_rejects_account_selling_jargon(self):
+        """2026-09-30 用户实测打脸轮：#1926 成品号出售帖曾入主榜置顶（宪法风险类失守）。"""
+        import digest as dg
+        r = dg._gate_reject({"title": "智友社上新啦， Manus Pro 稳定特殊渠道月卡独享成品号 1（5000 积分，质保首登）",
+                             "summary": ""})
+        self.assertIsNotNone(r)
+        self.assertIn("风险", r)
+
+    def test_gate_rejects_paid_proxy_trial(self):
+        """2026-09-30 用户实测打脸轮：#1928 付费住宅IP代理试用曾入主榜置顶（机场类灰产边缘）。"""
+        import digest as dg
+        r = dg._gate_reject({"title": "国庆福利✅ 免费试用✅ 真实住宅 IP · 高匿名 · 防关联 · 稳定高速",
+                             "summary": ""})
+        self.assertIsNotNone(r)
+        self.assertIn("风险", r)
+
+    def test_gate_rejects_pingti_free_tool(self):
+        """2026-09-30 用户实测打脸轮：#1935 平替工具帖曾入主榜置顶（非AI工具限免形态漏网）。"""
+        import digest as dg
+        r = dg._gate_reject({"title": "平替超级右键专业版 99% 的功能，并且立志于解锁所有高级功能都免费的右键菜单工具",
+                             "summary": ""})
+        self.assertIsNotNone(r)
+        self.assertIn("非AI工具", r)
+
+    def test_pingti_ai_tool_survives(self):
+        """平替形态词不误杀 AI 羊毛：带 AI 信号的工具/模型平替帖放行。"""
+        import digest as dg
+        self.assertIsNone(dg._gate_reject(
+            {"title": "开源平替 Claude Code 的命令行 agent，免费额度领起来", "summary": ""}))
+
+
+class LedgerMinValueFloor(unittest.TestCase):
+    """2026-09-30 用户拍板：「500万token 这种弱智的很少的就不要给我」。
+
+    MIN_WOOL_VALUE_CNY=2：est <¥2 不入池（500万token≈¥0.5 消失）；est=None
+    （没法估）不受线管辖；高价值照常入池。"""
+
+    def _t(self, **kw) -> dict:
+        t = {"id": 1, "title": "AI 平台送 token 额度", "title_zh": None,
+             "_tier": "A", "_is_new": False}
+        t.update(kw)
+        return t
+
+    def test_low_value_excluded(self):
+        import digest as dg
+        pool, stats = dg.ledger_pool([self._t(est_value_cny=0.5)], {}, "2026-09-30")
+        self.assertEqual(pool, [])
+        self.assertEqual(stats["lowvalue"], 1)
+
+    def test_unestimated_survives(self):
+        import digest as dg
+        t = self._t(est_value_cny=None, ai_vendor_welfare_type="免费额度")
+        pool, stats = dg.ledger_pool([t], {}, "2026-09-30")
+        self.assertEqual(len(pool), 1)
+        self.assertEqual(stats["lowvalue"], 0)
+
+    def test_valuable_survives(self):
+        import digest as dg
+        t = self._t(est_value_cny=300.0, ai_vendor_welfare_type="免费额度")
+        pool, _ = dg.ledger_pool([t], {}, "2026-09-30")
+        self.assertEqual(len(pool), 1)
+
 
 class ChannelCoverageAudit(_TempDbCase):
     """2026-09-25 事故根治回归：REDDIT_JSON 通道躺半年 0 源没人看见——有引擎没车必须现形。"""

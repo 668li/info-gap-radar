@@ -11,6 +11,9 @@ info-gap-radar · L0 可验证奖励收集层（卡帕西视角优化）
       save       : 收藏（客观正信号）
       act        : 实操 / 动手（最强正信号）
       dismiss    : 划走 / 标无关（负信号）
+      claim_fail : 领取失败（❌ 回执：真负样本，校准台定向硬负样本燃料，ADR 0009）
+      inapplicable: 不适用（🚫 回执：是羊毛但与我无关，ADR 0009）
+      touch      : 仅触达（👀 回执：看过未动作 = 未观测，无奖励语义，ADR 0009）
 
 这些事件**不直接改当前评分**（避免未经验证就动核心），仅作统计，
 为未来 RLVR 式闭环（L1/L3）积累数据地基。
@@ -23,11 +26,14 @@ import sqlite3
 
 from db import PROFILE_DEFAULT
 
-EVENT_TYPES = ("impression", "click", "open", "save", "act", "dismiss")
+EVENT_TYPES = ("impression", "click", "open", "save", "act", "dismiss",
+               "claim_fail", "inapplicable", "touch")
 POSITIVE_EVENTS = {"click", "open", "save", "act"}
-NEGATIVE_EVENTS = {"dismiss"}
+NEGATIVE_EVENTS = {"dismiss", "claim_fail", "inapplicable"}
 
-# 未来接入评分时的奖励权重（M0 仅统计，不消费）；impression 作分母不计分
+# 未来接入评分时的奖励权重（M0 仅统计，不消费）；impression 作分母不计分。
+# touch=0.0 是有意设计：未观测不是负样本（2026-09-29 用户拍板，把它当负样本
+# 训练是毒药），只作无偏抽样留痕。ADR 0009 四态回执。
 REWARD = {
     "impression": 0.0,
     "click": 0.3,
@@ -35,6 +41,9 @@ REWARD = {
     "save": 1.0,
     "act": 1.0,
     "dismiss": -1.0,
+    "claim_fail": -1.0,
+    "inapplicable": -0.5,
+    "touch": 0.0,
 }
 
 
@@ -107,7 +116,8 @@ def aggregate(conn, top_n: int = 15, by: str = "topic") -> list[dict]:
             """SELECT s.name,
                       COUNT(DISTINCT CASE WHEN i.event_type='impression' THEN i.topic_id END) AS imp,
                       COUNT(DISTINCT CASE WHEN i.event_type IN ('save','act') THEN i.topic_id END) AS pos,
-                      COUNT(DISTINCT CASE WHEN i.event_type='dismiss' THEN i.topic_id END) AS neg
+                      COUNT(DISTINCT CASE WHEN i.event_type IN ('dismiss','claim_fail','inapplicable')
+                                          THEN i.topic_id END) AS neg
                FROM t_interaction i
                JOIN t_topic_source_rel r ON r.topic_id = i.topic_id
                JOIN t_source s ON s.id = r.source_id
@@ -120,7 +130,8 @@ def aggregate(conn, top_n: int = 15, by: str = "topic") -> list[dict]:
             """SELECT t.legacy_id, t.title,
                       SUM(CASE WHEN i.event_type='impression' THEN 1 ELSE 0 END) AS imp,
                       SUM(CASE WHEN i.event_type IN ('save','act') THEN 1 ELSE 0 END) AS pos,
-                      SUM(CASE WHEN i.event_type='dismiss' THEN 1 ELSE 0 END) AS neg
+                      SUM(CASE WHEN i.event_type IN ('dismiss','claim_fail','inapplicable')
+                               THEN 1 ELSE 0 END) AS neg
                FROM t_interaction i
                JOIN t_topic t ON t.id = i.topic_id
                WHERE i.topic_id IS NOT NULL

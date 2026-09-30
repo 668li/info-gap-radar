@@ -13,7 +13,7 @@
 
 ## What it is
 
-An **autonomous information-gap radar**: multi-source collection (Telegram deal channels / linux.do wool board / V2EX / Reddit / GitHub awesome repos / official promo-page watch / optional AI searcher) → wool-purity gate → value estimation → one **full daily wool list**. Every entry carries a tri-state status (✅ claimable / ⏳ unverified / 💀 expired), a ¥ estimated value, the claim path, and a deadline.
+An **autonomous information-gap radar**: multi-source collection (Telegram deal channels / linux.do wool board / V2EX / Reddit / GitHub awesome repos / official promo-page watch / optional AI searcher) → wool-purity gate → value estimation → a **daily wool digest** reporting only what appeared today (honest empty-day notice) plus an on-demand **cumulative wool board**. Every entry carries a tri-state status (✅ claimable / ⏳ unverified / 💀 expired), a ¥ estimated value, the claim path, and a deadline.
 
 The difference from the deal channels in your reader is one sentence: **every entry answers "claimable right now? how? worth how much?" — and you can falsify it.**
 
@@ -40,7 +40,7 @@ cd info-gap-radar
 python scripts/radar.py init          # create the full SQLite schema
 python scripts/radar.py seed-sources  # seed public sources from references/sources.json
 python scripts/radar.py pipeline      # collect → entity-merge → score → quality gates
-python scripts/radar.py digest        # 🐑 today's wool list (markdown under reports/)
+python scripts/radar.py digest        # 🐑 today's wool digest — today-only (markdown under reports/); `radar.py board` = cumulative board
 ```
 
 Requires **Python ≥ 3.10, no pip dependencies**. Blocked sources (Telegram/Reddit) need your own proxy via `RADAR_PROXY=http://127.0.0.1:7897`.
@@ -71,7 +71,7 @@ flowchart LR
     SHADOW --> SCORE[Wool value score<br/>¥ anchor: references/value_anchor.json]
     SCORE --> ENRICH[Body enrichment<br/>how-to / deadline / status]
     ENRICH --> VERIFY[Truth verification<br/>diff write-back last_verified_at]
-    VERIFY --> DIGEST[🐑 Daily full list<br/>tri-state labels]
+    VERIFY --> DIGEST[🐑 Daily digest + board<br/>tri-state labels]
     DIGEST --> FB[Action feedback --did / feedback]
     FB -->|sink entry / downweight / cooldown| GATE
     DIGEST --> DOC[(reports/ daily markdown)]
@@ -114,11 +114,15 @@ Only **publicly accessible** or **own-logged-in-account** content is fetched; al
 
 ## 🗺 Roadmap
 
-- [x] Multi-source collection + wool purity gate + full daily list
-- [x] Shadow screening layer + diff-based truth verification
-- [ ] Scale up verification coverage (batch external re-checks)
-- [ ] TG/X source expansion
-- [ ] CI + fuller English docs
+- [x] Multi-source collection + wool purity gate + daily digest & cumulative board (2026-09-25 board, 2026-09-30 daily standard)
+- [x] Shadow screening layer + diff-based truth verification (2026-09-26)
+- [x] Truth verification in the automated pipeline (2026-09-28, ADR 0005)
+- [x] TG/X source expansion (2026-09-25/26; +21 sources on 09-29)
+- [x] Act break-zero tooling + verification feedback (2026-09-29)
+- [x] Four-state receipts + behavior ledger loop (2026-09-29, ADR 0009)
+- [x] Source structural death breaker (2026-09-29, ADR 0009)
+- [x] Scoring re-ruler — layered admission: LLM four-element judge takes over main-list admission, machine-verify feedback out of gold labels (2026-09-30, ADR 0010)
+- [ ] CI + fuller English docs (once content stabilizes)
 
 ## 📄 License
 

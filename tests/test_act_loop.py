@@ -8,7 +8,7 @@ tests/test_act_loop.py — act 破零装置（2026-09-29 P0）全链路回归
   ① generate_ledger 落 history（ledger→save_ledger_history）→ record_did 全链路
      「主榜行号 → t_interaction act 落库」
   ② record_event 的 reason 真正落库（旧实现静默丢失）
-  ③ 动作收件箱：write_inbox 行格式 / parse_inbox 标记解析（✅/❌/💾）
+  ③ 动作收件箱：write_inbox 行格式 / parse_inbox 标记解析（四态回执 ✅/❌/🚫/👀/💾，ADR 0009）
   ④ 收件箱幂等：同一行重复解析只记一次（reason 查重）
   ⑤ 收件箱乱行容错：坏 topic id / 纯 emoji 行 / 无 #id 行不中断不误记
 
@@ -154,11 +154,12 @@ class TestActLoop(unittest.TestCase):
             "SELECT event_type, reason FROM t_interaction WHERE topic_id=?", (self.t1,)
         ).fetchone())
         self.assertEqual(ev["event_type"], "act")
-        self.assertEqual(ev["reason"], f"inbox:act_2026-09-29:act:{self.t1}")
+        # ADR 0009：幂等键改行级（reason 不带 event 段）；❌ 由 dismiss 改判 claim_fail
+        self.assertEqual(ev["reason"], f"inbox:act_2026-09-29:{self.t1}")
         ev2 = self.conn.execute(
             "SELECT event_type FROM t_interaction WHERE topic_id=?", (self.t2,)
         ).fetchone()
-        self.assertEqual(ev2["event_type"], "dismiss")
+        self.assertEqual(ev2["event_type"], "claim_fail")
 
     def test_parse_inbox_idempotent(self):
         """同一行重复解析只记一次（reason 查重）——心跳 8 轮/天不重复计分。"""

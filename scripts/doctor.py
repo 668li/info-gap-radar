@@ -260,23 +260,26 @@ def run_checks(conn, proxy_probe=None) -> list[dict]:
     except sqlite3.Error:
         pass
 
-    # 8. 产出质量（宪法 §〇.3：心跳≠健康；证据源=t_audit_log 的 digest_ledger 记录）
+    # 8. 产出质量（宪法 §〇.3：心跳≠健康；证据源=t_audit_log 的日报/总榜记录。
+    #    2026-09-30 起日常产物=羊毛日报 digest_daily，总榜 digest_ledger 是按需
+    #    刷新的累计视图——两类记录都算「产出」，alive 口径同源）
     try:
         import json as _json
         rows = conn.execute(
-            "SELECT created_at, detail FROM t_audit_log WHERE action='digest_ledger' "
+            "SELECT created_at, detail FROM t_audit_log "
+            "WHERE action IN ('digest_daily','digest_ledger') "
             "ORDER BY id DESC LIMIT 30"
         ).fetchall()
         if not rows:
             checks.append({"name": "产出质量", "level": HINT,
-                           "msg": "从未生成过全量榜（digest 默认产物）"})
+                           "msg": "从未生成过日报/总榜（digest 默认产物）"})
         else:
             last_h = _hours_since(_parse_iso(rows[0]["created_at"]))
             if last_h is not None and last_h > 24.0:
                 # 2026-09-28 判决：留白/无产出是度量仪器待重设计，不判产品失败
                 # （不再 CRIT、不动退出码；证据仍记录在此供仪器重设计参考）
                 checks.append({"name": "产出质量", "level": INFO,
-                               "msg": f"最近一次全量榜 {rows[0]['created_at'][:16]}（距今 {last_h:.0f}h > 24h）——榜单产出断供（仪器待重设计）"})
+                               "msg": f"最近一次日报/总榜 {rows[0]['created_at'][:16]}（距今 {last_h:.0f}h > 24h）——产出断供（仪器待重设计）"})
             else:
                 per_day: dict[str, int] = {}
                 for r in rows:  # 倒序遍历，每天首次遇到 = 当天最新一条
@@ -286,11 +289,11 @@ def run_checks(conn, proxy_probe=None) -> list[dict]:
                 zeros = sum(1 for d in recent if per_day[d] == 0)
                 if len(recent) >= 3 and zeros >= 3:
                     checks.append({"name": "产出质量", "level": INFO,
-                                   "msg": f"连续 {zeros} 个产榜日 alive=0——留白（仪器待重设计，非产品失败；2026-09-28 判决）"})
+                                   "msg": f"连续 {zeros} 个产出日 alive=0——留白（仪器待重设计，非产品失败；2026-09-28 判决）"})
                 else:
                     latest = per_day[recent[0]] if recent else 0
                     checks.append({"name": "产出质量", "level": OK,
-                                   "msg": f"最近一次榜 alive={latest}（距今 {last_h:.1f}h）；近 {len(recent)} 个产榜日 {zeros} 天留白"})
+                                   "msg": f"最近一次日报 alive={latest}（距今 {last_h:.1f}h）；近 {len(recent)} 个产出日 {zeros} 天留白"})
     except sqlite3.Error as e:
         checks.append({"name": "产出质量", "level": HINT, "msg": f"检查跳过（{type(e).__name__}）"})
 

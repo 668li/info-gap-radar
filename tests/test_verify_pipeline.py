@@ -290,14 +290,19 @@ class TestVerifiedSortWeight(unittest.TestCase):
         self.assertIs(ranked[0], a_none, "源层级仍是第一键（权重在源层级之后）")
 
     def test_fresh_window_boundary(self):
+        # ADR 0010：元组序改为 (tier, -completeness, exp, vkey, fresh)——vkey 移到索引 3
         edge = self._t(last_verified_at="2026-09-21T12:00:00Z")     # 恰 7 天 → 新鲜
         out = self._t(last_verified_at="2026-09-21T11:59:59Z")      # 超 1 秒 → 超窗
-        self.assertEqual(digest._ledger_sort_key(edge, now=self.NOW)[1][0], 0)
-        self.assertEqual(digest._ledger_sort_key(out, now=self.NOW)[1][0], 1)
+        self.assertEqual(digest._ledger_sort_key(edge, now=self.NOW)[3][0], 0)
+        self.assertEqual(digest._ledger_sort_key(out, now=self.NOW)[3][0], 1)
 
     def test_unverified_key_group(self):
         # 未核验组键恒 (2, 0)——相对词测试（constitution_gates）按索引取截止键时不受干扰
-        self.assertEqual(digest._ledger_sort_key(self._t(), now=self.NOW)[1], (2, 0))
+        self.assertEqual(digest._ledger_sort_key(self._t(), now=self.NOW)[3], (2, 0))
+
+    def test_completeness_slot_is_index_one(self):
+        # ADR 0010：索引 1 = 四要素完整度（负数），无判定=0；核验键不再占索引 1
+        self.assertEqual(digest._ledger_sort_key(self._t(), now=self.NOW)[1], 0)
 
     def test_window_constant_synced(self):
         # 两处常量各留一份避免模块环，值漂移会让排序口径与配额跳过口径分叉

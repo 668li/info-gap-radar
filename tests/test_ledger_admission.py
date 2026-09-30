@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from db import init_db, get_connection, PROFILE_DEFAULT  # noqa: E402
 import db  # noqa: E402
 import digest  # noqa: E402
+import act_inbox  # noqa: E402
 
 
 def _t(**kw) -> dict:
@@ -283,11 +284,16 @@ class TestLedgerSplitIntegration(unittest.TestCase):
         db.get_connection.__defaults__ = (self.path,)
         self._orig_report_dir = digest.REPORT_DIR
         digest.REPORT_DIR = Path(tempfile.mkdtemp(prefix="ledger_adm_test_"))
+        # act_inbox.write_inbox 会随 generate_ledger 调用——不重定向会把测试行
+        # 写进真收件箱 data/inbox/（2026-09-29 洁癖收尾：套件每跑一次污染一次真文件）
+        self._orig_inbox_dir = act_inbox.INBOX_DIR
+        act_inbox.INBOX_DIR = Path(tempfile.mkdtemp(prefix="inbox_adm_test_"))
 
     def tearDown(self):
         db.get_connection.__defaults__ = self._orig_defaults
         self.conn.close()
         digest.REPORT_DIR = self._orig_report_dir
+        act_inbox.INBOX_DIR = self._orig_inbox_dir
         if os.path.exists(self.path):
             os.remove(self.path)
         if os.path.exists(self.tmpdir):
@@ -312,16 +318,16 @@ class TestLedgerSplitIntegration(unittest.TestCase):
         return text, main_sec, appendix_sec
 
     def test_non_admitted_folded_to_appendix(self):
-        good = self._insert("云平台A免费领 1000 万 Token 算力",
+        good = self._insert("云平台A免费领 3000 万 Token 算力",
                             "打开活动页→点领取", "https://a.example.cn/act/1")
-        bare = self._insert("云平台B免费领 1000 万 Token 算力",
+        bare = self._insert("云平台B免费领 3000 万 Token 算力",
                             "领取链接: pan.quark.cn", "https://b.example.cn/act/2")
-        ai_s = self._insert("云平台C免费领 1000 万 Token 算力",
+        ai_s = self._insert("云平台C免费领 3000 万 Token 算力",
                             "去 ai_search 搜索领取", "https://c.example.cn/act/3")
-        residue = self._insert("云平台D免费领 1000 万 Token 算力",
+        residue = self._insert("云平台D免费领 3000 万 Token 算力",
                                "Snipaste_2026-09-08_15-15-551920×1026 173 KB",
                                "https://d.example.cn/act/4")
-        root = self._insert("云平台E免费领 1000 万 Token 算力",
+        root = self._insert("云平台E免费领 3000 万 Token 算力",
                             "打开活动页→点领取", "https://e.example.cn")
         self.conn.commit()
         text, main_sec, appendix_sec = self._generate()
@@ -336,7 +342,7 @@ class TestLedgerSplitIntegration(unittest.TestCase):
             self.assertIn(name, text)
 
     def test_main_cap_20_and_appendix_rest(self):
-        ids = [self._insert(f"云平台{i:02d}免费领 1000 万 Token 算力",
+        ids = [self._insert(f"云平台{i:02d}免费领 3000 万 Token 算力",
                             "打开活动页→点领取", f"https://a{i:02d}.example.cn/act/{i}")
                for i in range(25)]
         self.conn.commit()
@@ -359,13 +365,113 @@ class TestLedgerSplitIntegration(unittest.TestCase):
 
     def test_single_topic_board_not_empty(self):
         # 冒烟下限：1 条合规条目也要出榜（主榜或附录至少可见一处），不报错不空文件
-        self._insert("云平台X免费领 1000 万 Token 算力",
+        self._insert("云平台X免费领 3000 万 Token 算力",
                      "打开活动页→点领取", "https://x.example.cn/act/1")
         self.conn.commit()
         text, main_sec, appendix_sec = self._generate()
         self.assertTrue(text.strip())
         self.assertIn("## 💀 已失效/已领完", text)
         self.assertTrue(f"#1" in main_sec or f"#1" in appendix_sec)
+
+
+class JudgeElementRender(unittest.TestCase):
+    """ADR 0010 四要素反哺渲染（2026-09-30 落地）：判定器干净字段优先于富化脏文本。
+
+    锁四件事：① 领取列用 judge.how 覆盖脏 welfare_howto；② 价值列 est 缺失时
+    展示 judge.amount；③ 截止列 welfare_expiry 缺失时用 judge.deadline；
+    ④ 错站率指标与渲染同源（_display_howto），judge how 无第三方域名时退出分母。"""
+
+    def _t(self, **kw) -> dict:
+        t = {"id": 1, "title": "云平台送 token 额度", "title_zh": None,
+             "_tier": "A", "_mark": "✅", "_is_new": False, "_admitted": True,
+             "welfare_howto": "时空云平台 (STOmics Cloud) 是以时空为特色的多组学大数据分析平台，提供灵活且易于使用",
+             "reference_url": "https://scnet.example.cn/ui/console"}
+        t.update(kw)
+        return t
+
+    def _render(self, t) -> str:
+        return "\n".join(digest._render_ledger("2026-09-30", [t], [t], [], 0, 0, {}, {}))
+
+    def test_row_prefers_judge_how(self):
+        t = self._t(_judge={"admit": 1, "how": "注册→实名→模型广场领取", "amount": None,
+                            "deadline": None, "what": "6000万Tokens"})
+        text = self._render(t)
+        self.assertIn("注册→实名→模型广场领取", text)
+        self.assertNotIn("多组学大数据分析平台", text)
+
+    def test_no_judge_falls_back_to_howto(self):
+        t = self._t()
+        self.assertIn("多组学大数据分析平台", self._render(t))
+
+    def test_amount_fills_value_cell(self):
+        t = self._t(est_value_cny=None,
+                    _judge={"admit": 1, "how": None, "amount": "6000万Tokens",
+                            "deadline": None, "what": None})
+        self.assertIn("6000万Tokens", self._render(t))
+
+    def test_deadline_fills_expiry(self):
+        t = self._t(welfare_expiry=None,
+                    _judge={"admit": 1, "how": None, "amount": None,
+                            "deadline": "2026-10-31", "what": None})
+        self.assertIn("2026-10-31", self._render(t))
+
+    def test_metrics_use_display_howto(self):
+        """错站率量的就是展示的：judge how 干净（无第三方域名）→ 退出错站分母。"""
+        t = self._t(_judge={"admit": 1, "how": "打开App活动中心→点领取", "amount": None,
+                            "deadline": None, "what": None})
+        m = digest.ledger_metrics([t], {})
+        self.assertEqual(m["wrong_site_cmp"], 0)
+
+
+class TodayStreamCollect(unittest.TestCase):
+    """2026-09-30 用户拍板：未入选条目不失踪——「今日新出现」全量流。
+
+    锁四件事：① 各拦截点（闸门/判定器/低价值/非AI）都带拒因进流；
+    ② 英文未译进流；③ 过闸但无福利字段的弱信号进流（不再静默丢弃）；
+    ④ 池内条目不进流。"""
+
+    def _topic(self, **kw) -> dict:
+        t = {"id": 1, "title": "普通标题", "created_at": "2026-09-30T02:00:00.000000Z"}
+        t.update(kw)
+        return t
+
+    def test_rejections_collected_with_labels(self):
+        topics = [
+            self._topic(id=1, title="智友社 Manus Pro 独享成品号 质保首登"),
+            self._topic(id=2, title="Free Udemy Course for ChatGPT"),
+            self._topic(id=3, title="pure english no chinese"),
+            self._topic(id=4, title="AI 平台送 token 额度", est_value_cny=0.5),
+            self._topic(id=5, title="AI 平台送 token 额度", est_value_cny=300.0,
+                        _judge={"admit": 0, "reason": "观点讨论"}),
+            self._topic(id=6, title="AI 平台送 token 额度", est_value_cny=300.0,
+                        _judge={"admit": 1, "reason": "ok"}),
+        ]
+        pool, stats = digest.ledger_pool(topics, {}, "2026-09-30")
+        labels = {s["id"]: s["label"] for s in stats["stream"]}
+        self.assertIn("闸门拒", labels[1])
+        self.assertIn("闸门拒", labels[2])   # 课程口径剔除
+        self.assertEqual(labels[3], "未译（海外内容中文交付铁律）")
+        self.assertIn("低价值", labels[4])
+        self.assertIn("判定器拒：观点讨论", labels[5])
+        self.assertNotIn(6, labels)          # 池内条目不进流
+        self.assertIn(6, [t["id"] for t in pool])
+
+    def test_weak_signal_streamed(self):
+        """过闸但无福利字段、B 层词也不命中 → 弱信号流（旧实现静默丢弃）。"""
+        pool, stats = digest.ledger_pool(
+            [self._topic(id=9, title="今天天气不错大家怎么看")], {}, "2026-09-30")
+        self.assertEqual(pool, [])
+        self.assertEqual(len(stats["stream"]), 1)
+        self.assertIn("弱信号", stats["stream"][0]["label"])
+
+    def test_stream_rendered_in_ledger(self):
+        lines = digest._render_ledger(
+            "2026-09-30", [], [], [], 0, 0, {}, {},
+            stream=[{"id": 9, "title": "某讨论帖", "label": "判定器拒：观点讨论"}])
+        text = "\n".join(lines)
+        self.assertIn("今日新出现", text)
+        self.assertIn("判定器拒：观点讨论", text)
+        self.assertIn("#9", text)
 
 
 if __name__ == "__main__":

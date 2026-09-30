@@ -145,11 +145,21 @@ def main():
                       help="导出行为真值到 data/gold.jsonl，并抽被拒难例到 data/gold_pending.jsonl")
     p_ge.add_argument("--import", dest="import_labels", action="store_true",
                       help="把 gold_pending.jsonl 中已标注条目并入 gold.jsonl（按标题去重幂等）")
+    p_ge.add_argument("--judge", action="store_true",
+                      help="评测 LLM 判定器（ADR 0010）：金标集逐条调 API 出校准报告（与词表闸同卷对比）")
+    p_wj = sub.add_parser("wool-judge", help="LLM 四要素判定器（ADR 0010）：是否羊毛+合规判定+四要素抽取，落 t_wool_judge")
+    p_wj.add_argument("--limit", type=int, default=200, help="本轮最多判定条数（默认 200）")
+    p_wj.add_argument("--redo", action="store_true", help="重判已判定条目（提示词迭代后用）")
+    p_wj.add_argument("--dry-run", action="store_true", help="只判不写库")
     p_sm = sub.add_parser("source-mode", help="信号源开关（ADR 0008）：signal_only=只作证据折叠附录，不占主榜席")
     p_sm.add_argument("source_ref", help="信源 id 或名称片段")
     p_sm.add_argument("mode", choices=["editorial", "signal_only"])
     p_ti = sub.add_parser("tune-intervals", help="间隔自适应（ADR 0008）：按近 7 天产出调 crawl_interval（每日一次，X/浏览器/盯梢源豁免）")
     p_ti.add_argument("--dry-run", action="store_true", help="只算不写")
+    p_shl = sub.add_parser("source-health", help="信源结构性死亡熔断（ADR 0009）：零新增/连续失败/结构突变/关键词脱轨 → 降频或 PAUSE（每日一次，X/浏览器/盯梢源豁免）")
+    p_shl.add_argument("--dry-run", action="store_true", help="只算不写")
+    sub.add_parser("backup", help="每日数据资产备份：主库快照+金标注+act收件箱 → 仓库外 info-gap-radar-backups/（每日一次，保留 14 天）")
+    p_bk = sub.add_parser("backup-dry", help="备份预览：只算体积不写盘")
     p_ver = sub.add_parser("verify", help="真值核验差分回填（spec R10/R11；核验不了传 --unverified）")
     p_ver.add_argument("--topic-id", type=int, required=True)
     p_ver.add_argument("--status", default=None, choices=["可领", "已领完", "信息不足"],
@@ -275,15 +285,17 @@ def main():
     p_rent.add_argument("--days", type=int, default=14, help="宽限期（天），默认 14")
     p_rent.add_argument("--apply", action="store_true", help="实际 PAUSE（默认仅 dry-run 预览）")
 
-    p_dig = sub.add_parser("digest", help="🐑 每日羊毛全量榜（默认）+ 隐式反馈；--legacy=旧四席精选")
+    p_dig = sub.add_parser("digest", help="🐑 每日羊毛日报（默认，只报今天出现的信息）+ 隐式反馈；--board=累计总榜；--legacy=旧四席精选")
     p_dig.add_argument("--date", default=None, help="YYYY-MM-DD（默认今天）")
     p_dig.add_argument("--rescore", action="store_true", help="生成前先重算评分")
     p_dig.add_argument("--search", action="store_true",
                        help="主动搜索：生成前强制增量采集+实体化+评分，不依赖既有库存")
+    p_dig.add_argument("--board", action="store_true",
+                       help="改出 🐑 羊毛总榜（多次全流程跑出来的累计全景存货视图；默认=日报，只报当天）")
     p_dig.add_argument("--moat", action="store_true",
                        help="已作废（2026-09-25 羊毛纯度闸接管），参数保留兼容、无效果")
     p_dig.add_argument("--legacy", action="store_true",
-                       help="改出旧四席精选简报（默认已换 🐑 全量羊毛榜，2026-09-25 定稿）")
+                       help="改出旧四席精选简报（默认已换 🐑 羊毛日报，2026-09-30 定稿）")
     g_dig = p_dig.add_mutually_exclusive_group()
     g_dig.add_argument("--ack", nargs="?", const="main", choices=["leap", "main", "stranger", "novel"],
                        help="标记今日 pick 有用（默认 main）")
@@ -309,12 +321,16 @@ def main():
     p_int.add_argument("--top", type=int, default=15)
     p_int.add_argument("--by", default="topic", choices=["topic", "source"])
 
-    # act 破零（2026-09-29 P0）：did N =「今日主榜第 N 行真实薅到了」——
-    # 全量榜时代的 digest --did 是死链（ledger 不写 history、渲染把 topic id
-    # 当序号传），did 独立成命令并固定 main 席位，摩擦降到一条短命令。
-    p_did = sub.add_parser("did", help="L0·记录真实薅到了今日主榜第 N 条（act 最强正信号，N=主榜行号）")
-    p_did.add_argument("n", type=int, help="主榜行号（1-based，见榜单尾部动作卡）")
+    # act 破零（2026-09-29 P0）：did N =「今日端上行第 N 行真实薅到了」——
+    # digest --did 曾是死链（不写 history、渲染把 topic id 当序号传），
+    # did 独立成命令并固定 main 席位，摩擦降到一条短命令。
+    # 2026-09-30 起行序随日报（did N = 日报表第 N 行）。
+    p_did = sub.add_parser("did", help="L0·记录真实薅到了日报表第 N 行（act 最强正信号，N=行号）")
+    p_did.add_argument("n", type=int, help="日报表行号（1-based，见日报内标注）")
     p_did.add_argument("--date", default=None, help="YYYY-MM-DD（默认今天）")
+
+    p_bd = sub.add_parser("board", help="🐑 羊毛总榜：多次全流程跑出来的累计全景存货（当前仍可薅的全部；日常看 digest 日报）")
+    p_bd.add_argument("--date", default=None, help="YYYY-MM-DD（默认今天）")
 
     sub.add_parser("act-inbox",
                    help="L0·解析动作收件箱（data/inbox/act_*.txt 行首 ✅/❌/💾 幂等落 t_interaction；心跳自动跑）")
@@ -479,6 +495,21 @@ def main():
             st = gate_eval.import_pending()
             print(f"[radar] 并入 gold {st['imported']} 条 · 待标剩余 {st['pending_left']}"
                   f" · gold 总量 {st['gold_total']}")
+        elif args.judge:
+            db.init_db()
+            conn = db.get_connection()
+            try:
+                res = gate_eval.evaluate_judge(conn)
+            finally:
+                conn.close()
+            m = res["metrics"]
+            print(f"[radar] judge_version={res['version']} · API失败 {res['api_err']}"
+                  f" · 判定 {m['judged']} 条（select {m['select_n']} / reject {m['reject_n']}）")
+            print(f"[radar] precision={gate_eval._fmt_ratio(m['precision'])}"
+                  f" · recall={gate_eval._fmt_ratio(m['recall'])}"
+                  f" · accuracy={gate_eval._fmt_ratio(m['accuracy'])}"
+                  f" · 漏收 {m['fn_n']} / 误放 {m['fp_n']}")
+            print(f"[radar] 判定器校准报告: {res['report_path']}")
         else:
             db.init_db()
             conn = db.get_connection()
@@ -494,6 +525,18 @@ def main():
                   f" · accuracy={gate_eval._fmt_ratio(m['accuracy'])}"
                   f" · 漏收 {m['fn_n']} / 误放 {m['fp_n']}")
             print(f"[radar] 校准报告: {res['report_path']}")
+    elif cmd == "wool-judge":
+        import wool_judge
+        db.init_db()  # 幂等：裸 CLI 不依赖 pipeline 先跑（老库补建 t_wool_judge）
+        conn = db.get_connection()
+        try:
+            stats = wool_judge.judge_pool(conn, limit=args.limit,
+                                          redo=args.redo, dry_run=args.dry_run)
+        finally:
+            conn.close()
+        print(f"[radar] 判定器: 候选 {stats['candidates']} · 判定 {stats['judged']}"
+              f"（收 {stats['admit']} / 拒 {stats['reject']}）· 失败 {stats['failed']}"
+              f"{' · dry-run 未写库' if stats['dry_run'] else ''}")
     elif cmd == "source-mode":
         conn = db.get_connection()
         try:
@@ -515,6 +558,38 @@ def main():
                   + ("（dry-run 未写库）" if st.get("dry") else ""))
             for c in st["changes"][:15]:
                 print(f"    [{c['source_id']}] {c['name']}: 7天{c['yield7']}条 {c['from']}→{c['to']}min")
+    elif cmd == "source-health":
+        import source_health
+        conn = db.get_connection()
+        try:
+            st = source_health.run(conn, dry_run=args.dry_run)
+        finally:
+            conn.close()
+        if st.get("skipped"):
+            print(f"[radar] 死亡熔断: {st['skipped']}")
+        else:
+            print(f"[radar] 死亡熔断: 扫 {st['scanned']} ACTIVE 源 · "
+                  f"观察 {len(st['observe'])} / 降频 {len(st['demoted'])} / PAUSE {len(st['paused'])}"
+                  + ("（dry-run 未写库）" if st.get("dry") else ""))
+            for c in (st["paused"] + st["demoted"] + st["observe"])[:20]:
+                print(f"    [{c['id']}] {c['name']}: {' / '.join(c['signals'])} → {c['action']}")
+    elif cmd in ("backup", "backup-dry"):
+        import backup
+        conn = db.get_connection()
+        try:
+            st = backup.run_backup(conn, dry_run=(cmd == "backup-dry"))
+        finally:
+            conn.close()
+        if st.get("skipped"):
+            print(f"[radar] 备份: {st['skipped']}")
+        elif st.get("dry"):
+            print(f"[radar] 备份预览 → {st['target']}（未写盘）")
+            for name, size in st["files"].items():
+                print(f"    - {name}: {size / 1048576:.1f} MB")
+            print(f"    合计 {st['total'] / 1048576:.1f} MB")
+        else:
+            print(f"[radar] 备份完成: {st['target']} · {st['total'] / 1048576:.1f} MB"
+                  f" · 清理过期 {len(st['removed'])} 个")
     elif cmd == "verify":
         import welfare_enrich
         if args.unverified:
@@ -830,14 +905,22 @@ def main():
                 if getattr(args, "legacy", False):
                     path = digest.generate(args.date, rescore=args.rescore, search=args.search,
                                            moat_only=getattr(args, "moat", False))
-                else:
-                    if getattr(args, "moat", False):
-                        print("[radar] --moat 信源闸已由全量榜的羊毛纯度闸接管（旧四席用 --legacy）")
+                elif getattr(args, "board", False):
                     path = digest.generate_ledger(args.date, rescore=args.rescore,
                                                   search=args.search)
+                else:
+                    if getattr(args, "moat", False):
+                        print("[radar] --moat 信源闸已由羊毛纯度闸接管（旧四席用 --legacy）")
+                    path = digest.generate_daily(args.date, rescore=args.rescore,
+                                                 search=args.search)
                 print(f"[radar] digest: {path}")
         finally:
             conn.close()
+    elif cmd == "board":
+        # 🐑 羊毛总榜（2026-09-30）：多次全流程跑出来的累计全景存货——按需刷新的
+        # 纯视图；日常产物是日报（digest 默认），act 记账锚随日报不随总榜。
+        path = digest.generate_ledger(args.date)
+        print(f"[radar] 羊毛总榜: {path}")
     elif cmd == "audit":
         audit.run_audit(args.date)
     elif cmd == "doctor":
@@ -896,13 +979,13 @@ def main():
         finally:
             conn.close()
     elif cmd == "did":
-        # act 破零（2026-09-29 P0）：短命令记账。N=主榜行号（榜单尾部动作卡）。
+        # act 破零（2026-09-29 P0）：短命令记账。N=日报表行号（榜单内已标注）。
         try:
             res = digest.record_did("main", args.n, args.date)
         except ValueError as e:
             print(f"[radar] did 失败: {e}")
             return
-        print(f"[radar] 已记录 act：主榜第 {res['n']} 条 #{res['topic_id']}「{(res['title'] or '')[:30]}」"
+        print(f"[radar] 已记录 act：日报第 {res['n']} 行 #{res['topic_id']}「{(res['title'] or '')[:30]}」"
               f"（真实薅到了=唯一硬指标 +1）")
     elif cmd == "act-inbox":
         import act_inbox
@@ -1151,9 +1234,29 @@ def main():
                       f" / 当日配额 {vs.get('quota_used_after', 0)}/{vs.get('quota', 0)}")
             except Exception as e:
                 print(f"[radar] ⚠️ 真值核验跳过（不影响主链路）: {type(e).__name__}: {e}")
+            # LLM 四要素判定器（2026-09-30 ADR 0010 换尺）：L0 词表粗筛放行的
+            # 福利条目做语义判定（是否羊毛/是否合规 + 四要素抽取），落 t_wool_judge；
+            # digest 消费——admit=0 全榜移除，主榜/置顶排序按四要素完整度>截止>
+            # 核验>新鲜（✅可达降权）。接在 6.7 核验后：核验差分可能改写
+            # howto/expiry，判定要看得见最新值。失败不阻断（无判定条目走旧路径，
+            # 下轮心跳补判）；RADAR_JUDGE_LIMIT=0 可整步关闭。
+            print("[radar] === 6.75/6 羊毛判定器（LLM 四要素，失败不阻断）===")
+            try:
+                import wool_judge
+                j_limit = int(os.environ.get("RADAR_JUDGE_LIMIT", "200"))
+                if j_limit > 0:
+                    jstat = wool_judge.judge_pool(conn, limit=j_limit)
+                    print(f"[radar] 判定器: 候选 {jstat['candidates']} · 判定 "
+                          f"{jstat['judged']}（收 {jstat['admit']} / 拒 {jstat['reject']}）"
+                          f" · 失败 {jstat['failed']}")
+                else:
+                    print("[radar] 判定器: RADAR_JUDGE_LIMIT=0 本轮跳过")
+            except Exception as e:
+                print(f"[radar] ⚠️ 羊毛判定器跳过（不影响主链路）: {type(e).__name__}: {e}")
             # act 收件箱解析（2026-09-29 P0 act 破零）：用户在 data/inbox/act_*.txt
-            # 行首标 ✅/❌/💾，此处幂等落库 t_interaction（reason 查重，同一行只记
-            # 一次）。失败不阻断（同上模式：act 是记账层，抖动不挡主链路）。
+            # 行首标 ✅/❌/🚫/👀/💾（四态回执，ADR 0009），此处幂等落库 t_interaction
+            # （行级查重，同一行只记一次）。失败不阻断（同上模式：act 是记账层，
+            # 抖动不挡主链路）。
             print("[radar] === 6.8/6 act 收件箱解析（幂等，失败不阻断）===")
             try:
                 import act_inbox
@@ -1176,6 +1279,34 @@ def main():
                           f"提频 {tstat['speedup']} / 降频 {tstat['slowdown']}")
             except Exception as e:
                 print(f"[radar] ⚠️ 间隔自适应跳过（不影响主链路）: {type(e).__name__}: {e}")
+            # 信源结构性死亡熔断（2026-09-29 ADR 0009）：零新增/连续失败/结构突变/
+            # 关键词脱轨四快信号 → 降频或 PAUSE，先于行为回报止损抓取预算。
+            # 每日一次（CN 日界守卫），失败不阻断（熔断是止损层，抖动不挡主链路）。
+            print("[radar] === 6.92/6 信源死亡熔断（每日一次，失败不阻断）===")
+            try:
+                import source_health
+                hstat = source_health.run(conn)
+                if hstat.get("skipped"):
+                    print(f"[radar] 死亡熔断: {hstat['skipped']}")
+                else:
+                    print(f"[radar] 死亡熔断: 扫 {hstat['scanned']} 源 · 观察 "
+                          f"{len(hstat['observe'])} / 降频 {len(hstat['demoted'])} / PAUSE {len(hstat['paused'])}")
+            except Exception as e:
+                print(f"[radar] ⚠️ 死亡熔断跳过（不影响主链路）: {type(e).__name__}: {e}")
+            # 数据资产备份（2026-09-29 用户批准）：主库快照+金标注+act收件箱 →
+            # 仓库外 info-gap-radar-backups/，保留 14 天。每日一次（CN 日界守卫），
+            # 失败不阻断（同上模式：备份是保险层，抖动不挡主链路）。
+            print("[radar] === 6.95/6 数据资产备份（每日一次，失败不阻断）===")
+            try:
+                import backup
+                bstat = backup.run_backup(conn)
+                if bstat.get("skipped"):
+                    print(f"[radar] 备份: {bstat['skipped']}")
+                else:
+                    print(f"[radar] 备份完成: {bstat['target']} · "
+                          f"{bstat['total'] / 1048576:.1f} MB")
+            except Exception as e:
+                print(f"[radar] ⚠️ 备份跳过（不影响主链路）: {type(e).__name__}: {e}")
             # 心跳：doctor/缺勤自检依据（2026-09-04/07/08 三天静默缺勤事故后加）
             db.set_config(conn, doctor.HEARTBEAT_KEY,
                           datetime_now_utc_iso())

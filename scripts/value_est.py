@@ -102,6 +102,11 @@ def estimate_value_cny(title: str, farm_tags: str = "", welfare_type: str = "") 
     for m in _CNY_RE.finditer(text):
         if _cny_match_rejected(text, m.start(), m.end()):
             continue
+        # 2026-09-30 用户打脸轮（#176 事故：「学生认证送50元+企业认证送500元」被
+        # max(vals) 估成 ¥500）：多档金额取最大会把个人够不着的**企业档**当成用户
+        # 可领价值——企业语境的金额一票剔除，只在个人可及档里取。
+        if "企业" in text[max(0, m.start() - 12):m.start()]:
+            continue
         num = float(m.group(1))
         if "万" in m.group(0):
             num *= 1e4

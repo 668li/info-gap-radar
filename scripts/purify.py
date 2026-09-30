@@ -357,10 +357,15 @@ def _load_known(conn: sqlite3.Connection) -> list[tuple]:
 
 
 def _load_feedback(conn: sqlite3.Connection) -> dict:
-    """加载话题反馈聚合 → {topic_id: (useful_n, noise_n)}。复用 t_feedback（CLI/digest 共用）。"""
+    """加载话题反馈聚合 → {topic_id: (useful_n, noise_n)}。复用 t_feedback（CLI/digest 共用）。
+
+    ADR 0010 L3（2026-09-30）：排除机器核验行（reason 带 verify: 前缀）——
+    auto-verify「可领→有用」是机器自评，计入 eff 会伪装成用户认可。"""
     try:
         rows = conn.execute(
-            "SELECT topic_id, feedback, COUNT(*) FROM t_feedback WHERE profile_id=? GROUP BY topic_id, feedback",
+            "SELECT topic_id, feedback, COUNT(*) FROM t_feedback "
+            "WHERE profile_id=? AND (reason IS NULL OR reason NOT LIKE 'verify:%') "
+            "GROUP BY topic_id, feedback",
             (PROFILE_DEFAULT,),
         ).fetchall()
     except sqlite3.OperationalError:
