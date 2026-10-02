@@ -291,6 +291,96 @@ class TestCrawlSourceIntegration(_TempDbCase):
         self.assertEqual(len(calls), 4)
 
 
+class TestLastCrawlStampOnCompletion(_TempDbCase):
+    """ADR 0012 阶段 2.3：抓到即打戳，与本轮是否产出新条目无关。
+
+    缺陷：last_crawl_at 过去只写在 _store_items 里，page_watch_crawl 的
+    baseline / unchanged 分支提前 return 绕过它 —— 「页面没变化」=「没抓过」。
+    run_scan 的 `last is None` 于是恒真，这些源永远到期、每 3 小时重抓、
+    仍不写戳。实测 9 个盯梢源的 crawl_interval_minutes（15360 分钟）完全失效。
+    """
+
+    def _last_crawl(self, sid):
+        return self.conn.execute(
+            "SELECT last_crawl_at FROM t_source WHERE id=?", (sid,)
+        ).fetchone()["last_crawl_at"]
+
+    def test_stamps_even_when_zero_new_items(self):
+        """本轮 0 条新条目（全是去重命中）也必须打戳。"""
+        src = self._add_source(9201, "RSS", "https://example.com/feed")
+        self.assertIsNone(self._last_crawl(src["id"]), "前置：last_crawl_at 初始为空")
+        html = ("<?xml version='1.0'?><rss><channel><title>t</title><item>"
+                "<title>唯一一条</title><link>https://example.com/a</link>"
+                "</item></channel></rss>")
+        fake, _ = _fake_fetch([("example.com/feed", html)])
+        with mock.patch.object(fetcher, "fetch_http", fake):
+            first = fetcher.crawl_source(self.conn, src)
+        self.assertEqual(first[0]["inserted"], 1)
+        self.assertIsNotNone(self._last_crawl(src["id"]))
+
+        # 第二轮内容完全相同 → 0 条新入库，但戳必须仍被刷新路径覆盖
+        with mock.patch.object(fetcher, "fetch_http", fake):
+            second = fetcher.crawl_source(self.conn, src)
+        self.assertEqual(second[0]["inserted"], 0, "重复内容应被 content_hash 拦掉")
+        self.assertIsNotNone(self._last_crawl(src["id"]))
+
+    def test_no_stamp_on_error_result(self):
+        """抓取失败不打戳——失败由 consecutive_fail_count / S2 处理。
+
+        注意失败在本模块内被转成 `[{"_error": ...}]` 返回而非外抛
+        （各适配器 except 分支），所以要断言返回值的形态。
+        """
+        src = self._add_source(9202, "RSS", "https://example.com/feed")
+        with mock.patch.object(fetcher, "fetch_http",
+                               mock.Mock(side_effect=OSError("network down"))):
+            res = fetcher.crawl_source(self.conn, src)
+        self.assertTrue(res[0].get("_error"))
+        self.assertIsNone(self._last_crawl(src["id"]), "失败时不该打戳")
+
+    def test_manual_source_not_stamped(self):
+        """MANUAL 走人工投喂通道（返回 _skipped 标记），不该被当成抓过。"""
+        src = self._add_source(9203, "MANUAL", "manual://feed")
+        res = fetcher.crawl_source(self.conn, src)
+        self.assertTrue(res[0].get("_skipped"))
+        self.assertIsNone(self._last_crawl(src["id"]))
+
+    def test_success_clears_stale_failure_streak(self):
+        """成功一次即清零 consecutive_fail_count（ADR 0009 定的语义）。
+
+        同族缺陷：清零过去也只写在 _store_items 里，page_watch 的
+        baseline/unchanged 分支绕过它，于是盯梢·火山引擎常年 fail=7 且
+        永不自愈——S2 死亡信号永久挂着，源再健康也拿不回 ACTIVE。
+        """
+        src = self._add_source(9204, "RSS", "https://example.com/feed")
+        self.conn.execute(
+            "UPDATE t_source SET consecutive_fail_count=7 WHERE id=?", (src["id"],))
+        self.conn.commit()
+        html = ("<?xml version='1.0'?><rss><channel><title>t</title><item>"
+                "<title>清零用</title><link>https://example.com/b</link>"
+                "</item></channel></rss>")
+        fake, _ = _fake_fetch([("example.com/feed", html)])
+        with mock.patch.object(fetcher, "fetch_http", fake):
+            fetcher.crawl_source(self.conn, src)
+        fail = self.conn.execute(
+            "SELECT consecutive_fail_count FROM t_source WHERE id=?", (src["id"],)
+        ).fetchone()["consecutive_fail_count"]
+        self.assertEqual(fail, 0)
+
+    def test_error_does_not_clear_failure_streak(self):
+        """失败不清零（否则 S2 永远攒不到阈值，死亡熔断形同虚设）。"""
+        src = self._add_source(9205, "RSS", "https://example.com/feed")
+        self.conn.execute(
+            "UPDATE t_source SET consecutive_fail_count=2 WHERE id=?", (src["id"],))
+        self.conn.commit()
+        with mock.patch.object(fetcher, "fetch_http",
+                               mock.Mock(side_effect=OSError("network down"))):
+            fetcher.crawl_source(self.conn, src)
+        fail = self.conn.execute(
+            "SELECT consecutive_fail_count FROM t_source WHERE id=?", (src["id"],)
+        ).fetchone()["consecutive_fail_count"]
+        self.assertGreaterEqual(fail, 2, "失败时不该清零")
+
+
 class TestDoctorHeartbeatThreshold(_TempDbCase):
     """阈值自洽：3h cadence × 3 周期 = 9h（旧 36h = 缺 11 个周期才报警）。"""
 

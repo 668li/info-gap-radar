@@ -1118,6 +1118,142 @@ def parse_intel_list(content: str, base_url: str, max_items: int = 60) -> list[d
     return items
 
 
+# ---------------- ADR 0012 阶段 4：结构性扩源适配器 ----------------
+
+#: Bluesky 匿名可用的 host。**必须是 api.bsky.app** —— 2026-09-30 实测
+#: public.api.bsky.app 同请求 403、bsky.social 要鉴权；只有这个匿名可用。
+BLUESKY_HOST = "https://api.bsky.app"
+BLUESKY_SEARCH_PATH = "/xrpc/app.bsky.feed.searchPosts"
+
+ARCTIC_REDDIT_HOST = "https://arctic-shift.photon-reddit.com"
+
+
+def parse_bluesky_search(content: str, base_url: str, max_items: int = 30) -> list[dict]:
+    """解析 Bluesky searchPosts 响应 `{"posts":[{record:{text}, author:{handle}, uri}]}`。
+
+    为什么是它：这是**唯一**能匿名做「服务端关键词过滤」的社交 API——关键词
+    在服务端过滤，不需要拉全量 firehose 再本地过滤（那是全网流量，本地扛不住
+    也没意义）。海外羊毛/免费额度讨论密度最高的社交面。
+
+    注意 firehose / Jetstream **不支持**自由文本关键词，只有结构化字段匹配，
+    所以别去消费它们。query 从 biz_url 的 ?q= 取。
+    """
+    import json as _json
+    import urllib.parse as _up
+
+    q = _up.parse_qs(_up.urlparse(base_url).query).get("q", [""])[0]
+    if not q:
+        return []
+    try:
+        data = _json.loads(content or "{}")
+    except ValueError:
+        return []
+    items: list[dict] = []
+    for p in (data.get("posts") or [])[:max_items]:
+        if not isinstance(p, dict):
+            continue
+        rec = p.get("record") or {}
+        text = (rec.get("text") or "").strip()
+        if not text:
+            continue
+        handle = ((p.get("author") or {}).get("handle")) or "unknown"
+        uri = p.get("uri") or ""
+        link = f"{BLUESKY_HOST}/profile/{handle}/post/{uri.rsplit('/', 1)[-1]}" if uri else base_url
+        items.append({
+            "title": text[:220],
+            "url": link,
+            "published": (p.get("record") or {}).get("createdAt"),
+            "summary": f"[Bluesky @{handle}] {text}"[:600],
+        })
+    return items
+
+
+def parse_arctic_reddit(content: str, base_url: str, max_items: int = 30) -> list[dict]:
+    """解析 arctic-shift Reddit 归档 `{"data":[{title, selftext, author, created_utc}]}`。
+
+    为什么用它替代 reddit.com/*.rss：2026-09-30 实测 Reddit 自身 .rss 限流极狠
+    ——连打 4 个 sub 只有第 1 个 200，其余全 429（约 4 req/min/IP），等 15 秒
+    才恢复。arctic-shift 免 key、不限流、支持 `after=YYYY-MM-DD` 增量。
+    subreddit 从 biz_url 的 path 取（/api/posts/search?subreddit=xxx）。
+    """
+    import json as _json
+    import re as _re
+    import urllib.parse as _up
+    from datetime import datetime as _dt, timezone as _tz
+
+    sub = _up.parse_qs(_up.urlparse(base_url).query).get("subreddit", [""])[0]
+    try:
+        data = _json.loads(content or "{}")
+    except ValueError:
+        return []
+    posts = data.get("data") if isinstance(data, dict) else data
+    items: list[dict] = []
+    for p in (posts or [])[:max_items]:
+        if not isinstance(p, dict):
+            continue
+        title = (p.get("title") or "").strip()
+        if not title:
+            continue
+        body = (p.get("selftext") or "")[:500]
+        author = p.get("author") or "unknown"
+        permalink = p.get("permalink") or ""
+        link = f"https://www.reddit.com{permalink}" if permalink else base_url
+        ts = p.get("created_utc")
+        pub = None
+        if ts:
+            try:
+                pub = _dt.fromtimestamp(float(ts), _tz.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except (TypeError, ValueError, OSError):
+                pub = None
+        items.append({
+            "title": title[:220],
+            "url": link,
+            "published": pub,
+            "summary": _re.sub(r"\s+", " ", f"[r/{sub} u/{author}] {body}")[:600],
+        })
+    return items
+
+
+def free_registry_crawl(conn, source: dict) -> list[dict]:
+    """免费注册表 diff 通道：轮询端点，把新增零价模型落 t_raw_item。
+
+    与其他适配器的两点差异（都要注意）：
+      ① 抓取动作本身就是 poll，不经过 fetch_http/parse ——「页面」就是 JSON 端点。
+      ② 快照写入**不提交**（commit_snapshots=False），随本次事务一起回滚。
+         ADR 0008 的 F1 试抓靠 conn.rollback() 撤销一切；若快照提前落库，
+         试抓就把「新增」消费掉了，真实运行再也看不到。
+
+    注册表清单与免费判据见 free_registry 模块（ADR 0012 阶段 4.2 的核心是
+    按后缀不按 0 值）。单注册表失败只记 degraded，不中断本轮。
+    """
+    import free_registry as _fr
+    try:
+        cfg = json.loads(source.get("extra_config") or "{}")
+    except (ValueError, TypeError):
+        cfg = {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    regs = cfg.get("registries")
+    if not isinstance(regs, list) or not regs:
+        regs = list(_fr.EXTRACTORS)
+    regs = [r for r in regs if r in _fr.EXTRACTORS]
+    if not regs:
+        return [{"_error": f"FreeRegistry: extra_config.registries 无有效项: {regs!r}"}]
+    try:
+        rep = _fr.poll(conn, registries=tuple(regs), include_self_host=False,
+                       emit_baseline=bool(cfg.get("emit_baseline")),
+                       commit_snapshots=False)
+    except Exception as e:  # noqa: BLE001
+        return [{"_error": f"FreeRegistry: {type(e).__name__}: {e}"}]
+    # 降级的注册表要留痕（否则「今天没查到」和「端点挂了」无法区分）
+    for bad in rep["degraded"]:
+        print(f"    [DEGRADED] [{source.get('id')}] {bad['registry']}: {bad['error']}"
+              f"（旧快照保持不变）")
+    items = _fr.to_items(rep["new"])
+    return _store_items(conn, source, source["source_type"], items,
+                        "FreeRegistryAdapter", [], None, 200)
+
+
 def parse_telegram_web(content: str, base_url: str, max_items: int = 30) -> list[dict]:
     """解析 Telegram 公开频道预览页 t.me/s/<channel>。
 
@@ -1600,7 +1736,40 @@ def _update_structure_hash(conn, source_id: int, sig: str) -> None:
 
 
 def crawl_source(conn, source: dict) -> list[dict]:
-    """对单条信源执行抓取，返回原始条目列表。"""
+    """对单条信源执行抓取，返回原始条目列表；抓到即算成功，**无论是否产出新条目**。
+
+    ADR 0012 阶段 2.3 修的缺陷：last_crawl_at 过去只写在 _store_items 里，而
+    page_watch_crawl 的 baseline / unchanged 分支会提前 return 绕过它 ——
+    「页面没变化」就等于「没抓过」。于是 run_scan 的到期判定
+    （`last is None` → 恒真）把这些源判成永远到期，每 3 小时 quick scan 重抓
+    一次，仍不变，仍不写戳，死循环。实测 9 个盯梢源的 crawl_interval_minutes
+    （15360 分钟 ≈ 10.7 天）完全失效，抓取预算被无谓消耗。
+
+    语义改为「抓到即算成功」：HTTP 层面拿到了页面就是成功，页面内容有没有
+    变化是另一回事（那是 structure_hash / 水位线关心的事）。成功同时清零
+    consecutive_fail_count——ADR 0009 定的就是「成功一次就清零」，但那个清零
+    也只写在 _store_items 里，page_watch 的 baseline/unchanged 分支同样绕过它，
+    于是盯梢·火山引擎 常年 fail=7 且永不自愈，S2 死亡信号永久挂着。失败不打戳
+    也不清零——抓取失败在本模块内被转成 `[{"_error": ...}]` 返回（不外抛，见各
+    适配器的 except 分支）。
+
+    打戳与清零在 _crawl_source 内层之外，因此也覆盖所有提前 return 的分支
+    （浏览器通道、盯梢层），而不用逐个改适配器。
+    """
+    result = _crawl_source(conn, source)
+    first = result[0] if result else None
+    failed = isinstance(first, dict) and (first.get("_error") or first.get("_skipped"))
+    if not failed:
+        conn.execute(
+            "UPDATE t_source SET last_crawl_at=?, consecutive_fail_count=0 WHERE id=?",
+            (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+             source["id"]),
+        )
+    return result
+
+
+def _crawl_source(conn, source: dict) -> list[dict]:
+    """单源抓取的原有实现（不含打戳；打戳统一在 crawl_source 外层做）。"""
     url = source["biz_url"]
     stype = source["source_type"]
     # 手动通道（用户报告 / 直播）：fetcher 不自动抓取，仅作人工 ingest 投喂入口
@@ -1637,6 +1806,10 @@ def crawl_source(conn, source: dict) -> list[dict]:
     # 官方页盯梢：自有通道（含 SPA 的 probe 兜底），不走下方通用 fetch_http 解析链
     if stype == "WEB_PAGE_WATCH":
         return page_watch_crawl(conn, source)
+    # 免费注册表：抓取动作本身就是 poll 端点，没有「页面内容」可解析，
+    # 同样不走通用 fetch_http 链（在下方 elif 里会拿到 content=None）。
+    if stype == "FREE_REGISTRY":
+        return free_registry_crawl(conn, source)
     # Reddit 对 UA 敏感，用专属 UA 提升可达性
     ua = REDDIT_UA if stype == "REDDIT_JSON" else None
     comment_map: dict[str, str] = {}
@@ -1786,6 +1959,23 @@ def crawl_source(conn, source: dict) -> list[dict]:
         items = parse_github_search(content, url)
         adapter = "GithubSearchAdapter"
         external_links = [{"title": it.get("title"), "url": it["url"]} for it in items if it.get("url")]
+    elif stype == "BLUESKY_SEARCH":
+        # ADR 0012 阶段 4.3：唯一能匿名做「服务端关键词过滤」的社交 API。
+        # host 必须是 api.bsky.app —— public.api.bsky.app 实测 403、bsky.social 要鉴权。
+        items = parse_bluesky_search(content, url)
+        adapter = "BlueskySearchAdapter"
+        external_links = []
+    elif stype == "ARCTIC_REDDIT":
+        # ADR 0012 阶段 4.3：Reddit 自身 .rss 实测约 4 req/min 且不稳，
+        # arctic-shift 免 key、不限流、支持 after= 增量。
+        items = parse_arctic_reddit(content, url)
+        adapter = "ArcticRedditAdapter"
+        external_links = []
+    elif stype == "FREE_REGISTRY":
+        # ADR 0012 阶段 4.1：结构化价格注册表 diff。与其他适配器不同，这里
+        # **不需要 content** —— 抓取动作就是 poll 端点；快照写入不提交，
+        # 随本次事务一起回滚（否则试抓 dry_run 会消费掉「新增」条目）。
+        return free_registry_crawl(conn, source)
     else:  # HTML_LIST / SERP 降级为 HTML 抽取
         items = parse_html(content, url)
         adapter = "HtmlAdapter"

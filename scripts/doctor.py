@@ -26,15 +26,19 @@ info-gap-radar · doctor — 一键体检（2026-09-09 迭代：可靠性工作�
  10. 通道覆盖    —— fetcher 已实现但 0 注册源的抓取通道（"有引擎没车"审计，2026-09-25）
  11. 影子层      —— t_wool_shadow 最新 run_date 距今 >2 天 WARN（影子数据停摆=观察期
                     失明，防 REDDIT_JSON 式"有引擎没车"重演；2026-09-26 spec R07）
+ 12. 搜索层执行  —— 近 24h frontier 消费与 ai_search 产出双零 = WARN（搜索层从
+                    agent 文字契约变可审计硬闸门；2026-09-30 真集成。执行类审计
+                    按 test_constitution_gates 口径可 WARN，产出类才限 INFO）
 
 零依赖 stdlib。退出码：有 CRIT → 1，否则 0（可接自动化判断）。
 """
 from __future__ import annotations
 
+import json
 import os
 import socket
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from db import PROFILE_DEFAULT
 
@@ -189,6 +193,27 @@ def run_checks(conn, proxy_probe=None) -> list[dict]:
     checks.append({"name": "DB", "level": OK if qc == "ok" else CRIT,
                    "msg": "quick_check ok" if qc == "ok" else str(qc)[:120]})
 
+    # 6.5 簇雪球（ADR 0014）：近 24h 单成员统治簇告警（无数据不打印，不制造噪声）
+    try:
+        sb = conn.execute(
+            "SELECT target_id, detail FROM t_audit_log "
+            "WHERE action='cluster_snowball_warn' AND created_at >= datetime('now','-1 day') "
+            "ORDER BY id DESC LIMIT 5"
+        ).fetchall()
+    except sqlite3.Error:
+        sb = []
+    if sb:
+        parts = []
+        for r in sb:
+            try:
+                d = json.loads(r["detail"] or "{}")
+                parts.append(f"#{r['target_id']} 占比 {d.get('top_member_share', '?')}")
+            except (ValueError, TypeError):
+                parts.append(f"#{r['target_id']}")
+        checks.append({"name": "簇雪球", "level": WARN,
+                       "msg": f"近 24h {len(sb)} 处单成员统治簇（{' · '.join(parts)}"
+                              f"{'…' if len(sb) >= 5 else ''}）——正文回声吸附，建议复核成员"})
+
     # 7. 反馈闭环（宪法 §〇.1：act 是唯一硬指标，断链必须可见）
     try:
         fb7 = conn.execute(
@@ -340,6 +365,29 @@ def run_checks(conn, proxy_probe=None) -> list[dict]:
             else:
                 checks.append({"name": "影子层", "level": OK,
                                "msg": f"最新影子数据 {row['d']} · 累计 {row['n']} 条"})
+    except sqlite3.Error:
+        pass
+    # 12. 搜索层执行审计（2026-09-30 真集成：搜索层此前全凭 SKILL.md 文字契约，
+    #     agent 偷懒系统就瞎——两个现成账本可数执行事实，无需新埋点）。
+    #     阈值用 Python 同格式 ISO（SQLite datetime('now') 的空格分隔符与
+    #     T/Z 格式字符串比较会错判同日先后）。
+    try:
+        since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ")
+        n_frontier = conn.execute(
+            "SELECT COUNT(*) n FROM t_frontier_hypothesis WHERE profile_id=? AND last_run >= ?",
+            (PROFILE_DEFAULT, since)).fetchone()["n"]
+        n_ai = conn.execute(
+            "SELECT COUNT(*) n FROM t_topic WHERE profile_id=? "
+            "AND discovery_channel='ai_search' AND created_at >= ?",
+            (PROFILE_DEFAULT, since)).fetchone()["n"]
+        if n_frontier == 0 and n_ai == 0:
+            checks.append({"name": "搜索层执行", "level": WARN,
+                           "msg": "近 24h frontier 回填 0 次、ai_search 产出 0 条——搜索层未执行，"
+                                  "按 SKILL.md 补一轮 prospect plan 搜索 + frontier result 回填再收工"})
+        else:
+            checks.append({"name": "搜索层执行", "level": OK,
+                           "msg": f"近 24h frontier 回填 {n_frontier} 次 · ai_search 产出 {n_ai} 条"})
     except sqlite3.Error:
         pass
     return checks

@@ -107,6 +107,85 @@ class TestWelfareTypeCandidate(unittest.TestCase):
         self.assertFalse(guards._welfare_type_candidate(None))
 
 
+class TestBetaAccessVocabulary(unittest.TestCase):
+    """2026-09-30 用户痛点回归：千问模型内测全然不知——内测/公测/抢先体验申请
+    本身就是信息差羊毛。资格词此前缺席 WELFARE_STRONG（真库 #202 千问QwenWork
+    公测 wt=None、#918 TestFlight内测 wt=免费额度），本次补词 + 归类统一。"""
+
+    def test_beta_titles_are_welfare_candidates(self):
+        for t in ("通义千问 Qwen3.5 开启内测申请，限时报名",
+                  "DeepSeek V4 Flash公测：上线国家超算互联网",
+                  "千问办公QwenWork公测：注册2000积分",
+                  "V2Echo iOS TestFlight 内测招募｜前50名赠Pro",
+                  "Qwen beta waitlist is open — early access",
+                  "某某模型 closed beta 邀请码限量发放"):
+            self.assertTrue(guards._welfare_type_candidate(t), f"内测类应判福利: {t!r}")
+
+    def test_beta_classified_as_neice_quota(self):
+        # 归类统一：内测/公测/beta 族 → 「内测名额」（非「免费额度」）
+        for t in ("通义千问 Qwen3.5 开启内测申请",
+                  "DeepSeek V4 Flash公测上线",
+                  "Qwen beta waitlist open",
+                  "某AI灰度测试资格发放"):
+            self.assertEqual(guards.welfare_type_for_title(t), "内测名额", t)
+
+    def test_welfare_type_none_for_plain_news(self):
+        # 无福利词的普通新闻仍返回 None（候选闸不过）
+        self.assertIsNone(guards.welfare_type_for_title("OpenAI 发布开源模型"))
+        self.assertIsNone(guards.welfare_type_for_title(""))
+        self.assertIsNone(guards.welfare_type_for_title(None))
+
+    def test_welfare_type_fallback_free_quota(self):
+        # 普通福利标题仍归「免费额度」；赛事+福利词标题归「赛事」（无福利词
+        # 的纯赛事标题不过候选闸 → None，防比赛新闻白拿 access 先验）
+        self.assertEqual(guards.welfare_type_for_title("DeepSeek新用户500万免费Token"), "免费额度")
+        self.assertEqual(guards.welfare_type_for_title("天池AI大赛免费报名开启"), "赛事")
+        self.assertIsNone(guards.welfare_type_for_title("天池AI大赛报名开启"))
+
+    def test_discourse_beta_still_tagged(self):
+        # purify 兼容别名（cat36 路径）语义不回退：内测→内测名额、默认→免费额度
+        import purify
+        self.assertEqual(purify._welfare_type_for_title("XX AI 公测资格限量"), "内测名额")
+        self.assertEqual(purify._welfare_type_for_title("免费领Token"), "免费额度")
+
+
+class TestWoolFamilyExpansion(unittest.TestCase):
+    """2026-09-30 第二轮全族延伸回归：资格族（白名单/体验官/众测/insider）+
+    发放族（空投/赠金/兑换码/序列号）+ 包族（学生包/starter pack）。
+    纪律锁定：纯紧迫词（限量/先到先得）不上打标闸——防 0906 标签膨胀重演。"""
+
+    def test_qualification_family_chinese(self):
+        for t in ("Qwen 官方白名单申请开放，限时",
+                  "智谱招募 GLM-5 体验官，送年度会员",
+                  "某大模型众测计划：参与送 5000 万 Token",
+                  "豆包新功能内测员招募中"):
+            self.assertEqual(guards.welfare_type_for_title(t), "内测名额", t)
+
+    def test_qualification_family_english(self):
+        for t in ("Claude insider program applications open",
+                  "Join the Gemini preview program — limited spots",
+                  "xAI early adopter waitlist"):
+            self.assertEqual(guards.welfare_type_for_title(t), "内测名额", t)
+
+    def test_airdrop_family_is_free_quota(self):
+        # 发放族归「免费额度」而非「内测名额」
+        for t in ("智谱空投 1000 万 Token，限时领取",
+                  "百度智能云开学季赠金活动",
+                  "Gemini gift code: 3 months free",
+                  "硅基流动学生包免费领"):
+            self.assertEqual(guards.welfare_type_for_title(t), "免费额度", t)
+
+    def test_urgency_words_not_label_signal(self):
+        # 精度护栏：纯紧迫/规模词不算福利证据（0906「单字送」教训）
+        for t in ("开发者大会门票限量发售", "DeepSeek 市值先到先得？别信",
+                  "某公司新品发布手慢无营销话术"):
+            self.assertIsNone(guards.welfare_type_for_title(t), t)
+
+    def test_narrative_noise_still_vetoes(self):
+        # 娱乐叙事否决对新词族依然生效
+        self.assertIsNone(guards.welfare_type_for_title("某明星空投婚礼请帖引围观"))
+
+
 class TestDenyWordlistPrecision(unittest.TestCase):
     """2026-09-26 第三轮（用户授权全权负责，按对抗审查推荐值执行）：
     deny 词表精度修复。
@@ -184,6 +263,57 @@ class TestRunGuards(unittest.TestCase):
         guards.run_guards(ctx, [])
         self.assertFalse(ctx.drop)
         self.assertTrue(ctx.is_welfare)
+
+
+class TestSnowballConstants(unittest.TestCase):
+    """ADR 0014 雪球常量契约（specs/001 data-model）：值被 entity.py/doctor.py
+    消费，改动须同步。锁定为契约值防「顺手调参」。"""
+
+    def test_contract_values(self):
+        self.assertEqual(guards.SNOWBALL_MEMBER_TITLE_MAX, 8)
+        self.assertEqual(guards.SNOWBALL_SUMMARY_MAX, 500)
+        self.assertEqual(guards.SNOWBALL_TOP_MEMBER_SHARE, 0.60)
+
+    def test_types(self):
+        self.assertIsInstance(guards.SNOWBALL_MEMBER_TITLE_MAX, int)
+        self.assertIsInstance(guards.SNOWBALL_SUMMARY_MAX, int)
+        self.assertIsInstance(guards.SNOWBALL_TOP_MEMBER_SHARE, float)
+
+
+class TestHowtoNoiseForms(unittest.TestCase):
+    """ADR 0014 FR-005：howto 噪声形态（错站率 36% 的抽样实证——
+    #232 新闻导语、#664 引流广告）。形态进常量，禁业务逻辑内联。"""
+
+    NEWS_LEAD = [
+        "PANews 8月31日消息，据泰国媒体Thaiger报道，官方开放注册",
+        "财联社9月1日电，工信部今日发放新一批牌照",
+        "IT之家 9 月 26 日消息，Anthropic 宣布为 Claude 上线",
+        "据悉，该活动将于十月开放",
+        "据报道，官方今日开放了内测入口",
+        "11月3日网讯，某厂发布",
+    ]
+
+    def test_news_lead_form_hit(self):
+        for s in self.NEWS_LEAD:
+            self.assertTrue(guards.HOWTO_NEWS_LEAD_RE.search(s), f"应判新闻导语：{s[:24]}")
+
+    def test_ad_form_hit(self):
+        for s in ("低价稳定中转机场，可开票", "稳定不封独享号", "站群服务器出租",
+                  "低价代充全国速发", "包年卡密出售"):
+            self.assertTrue(guards.HOWTO_AD_RE.search(s), f"应判引流广告：{s[:24]}")
+
+    def test_legitimate_howto_not_hit(self):
+        """反例：正常领取说明不得被形态闸误杀（含「据官网」「X月X日起」边界）。"""
+        ok = [
+            "据官网说明，进入活动页点领取即可",
+            "打开活动页→点领取",
+            "Devpost报名后到YouCam控制台输入兑换码",
+            "3月1日起每日可领，无需绑卡",
+            "登录后领取，每年续期一次",
+        ]
+        for s in ok:
+            self.assertFalse(guards.HOWTO_NEWS_LEAD_RE.search(s), f"误杀合法行：{s}")
+            self.assertFalse(guards.HOWTO_AD_RE.search(s), f"误杀合法行：{s}")
 
 
 if __name__ == "__main__":

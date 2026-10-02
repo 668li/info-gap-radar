@@ -28,6 +28,7 @@ info-gap-radar · 信源质量量化 + 话题圈层标签（M5）
 from __future__ import annotations
 
 import argparse
+import json
 import re
 from collections import Counter
 from datetime import datetime, timezone
@@ -53,6 +54,26 @@ COVERAGE_TARGET = 5  # 贡献 5 个不同话题即满分覆盖度
 TIER_INTERVAL_MULT = {"A": 1.0, "B": 1.0, "C": 1.5, "D": 2.0}
 FAIL_BACKOFF_THRESHOLD = 3
 FAIL_BACKOFF_MULT = 2.0
+
+# ---- ADR 0012 阶段 2.1：间隔复利的基准锚与硬钳制 ----
+#
+# 缺陷：adjusted_interval() 过去以**当前** crawl_interval_minutes 为基数乘 tier
+# 倍率，而 run_quality 每日全量重算（pipeline step 6）且无基准锚 ⇒ C/D 级源每轮
+# 累乘。实测 2026-09-30 有 99 个源的 crawl_interval_minutes > 100,000 分钟，最大
+# 2,764,800 分钟（5.25 年）——源被悄悄饿死到永远不再被抓，且没有任何审计留痕。
+#
+# 修法：把「基准」一次性锚进 extra_config.base_interval，之后每轮都以基准为
+# 基数重算（幂等），再钳到 [INTERVAL_FLOOR, INTERVAL_CEIL]。
+INTERVAL_FLOOR = 60      # 分钟；与 fetcher._TUNE_FLOOR 对齐
+INTERVAL_CEIL = 1440     # 分钟；与 fetcher._TUNE_CEIL / source_health.DEMOTE_CEIL 对齐
+DEFAULT_INTERVAL_MIN = 240
+BASE_INTERVAL_KEY = "base_interval"
+# 间隔变化超过此比例才写审计，避免每日全量重算刷屏
+INTERVAL_AUDIT_RATIO = 0.20
+INTERVAL_AUDIT_ACTION = "quality_interval_change"
+# frequency → 基准分钟（与 migrate.FREQ_INTERVAL 同值；首次锚定时用）
+FREQUENCY_BASE = {"daily": 240, "every_12h": 720, "weekly_monday": 1440,
+                  "weekly_rotation": 1440}
 
 
 def _now_iso() -> str:
@@ -154,11 +175,43 @@ def tier_of(composite: float) -> str:
 
 
 def adjusted_interval(base_interval: int | None, tier: str, fails: int) -> int:
-    base = int(base_interval or 240)
+    """以**基准**间隔计算目标间隔，并钳到 [INTERVAL_FLOOR, INTERVAL_CEIL]。
+
+    base_interval 必须传基准（extra_config.base_interval），不能传当前值——
+    传当前值就是 ADR 0012 修掉的复利缺陷。钳制是第二道保险：即使基准本身
+    离谱（历史脏数据 / 手工改坏），也不会再产出「5 年一抓」这种饿死值。
+    """
+    base = int(base_interval or DEFAULT_INTERVAL_MIN)
     mult = TIER_INTERVAL_MULT.get(tier, 1.0)
     if fails >= FAIL_BACKOFF_THRESHOLD:
         mult *= FAIL_BACKOFF_MULT
-    return int(base * mult)
+    return max(INTERVAL_FLOOR, min(INTERVAL_CEIL, int(base * mult)))
+
+
+def _load_extra(raw: str | None) -> dict:
+    """解析 t_source.extra_config；非法/非 dict 一律降级为空 dict（不抛）。"""
+    try:
+        cfg = json.loads(raw or "{}")
+    except (ValueError, TypeError):
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def resolve_base_interval(cfg: dict, frequency: str | None, fallback: int) -> int:
+    """取基准间隔：锚过就用锚，没锚则按 frequency 落一个**一次性**锚。
+
+    只在第一次调用时产生锚（cfg 里没有该键），之后 extra_config 里带着它，
+    每轮重算都以它为基数 —— 这正是幂等的来源。锚本身也做钳制，防止把历史
+    脏值（5 年一抓）固化成基准。
+    """
+    anchored = cfg.get(BASE_INTERVAL_KEY)
+    if anchored is not None:
+        try:
+            return max(INTERVAL_FLOOR, min(INTERVAL_CEIL, int(anchored)))
+        except (TypeError, ValueError):
+            pass  # 锚损坏 → 重新落一个
+    return max(INTERVAL_FLOOR, min(INTERVAL_CEIL,
+                                   int(FREQUENCY_BASE.get(frequency or "", fallback))))
 
 
 def run_quality(conn, reset: bool = False) -> dict:
@@ -171,7 +224,7 @@ def run_quality(conn, reset: bool = False) -> dict:
     sources = conn.execute(
         """
         SELECT id, name, source_type, category_code, crawl_interval_minutes,
-               consecutive_fail_count, last_crawl_at
+               consecutive_fail_count, last_crawl_at, status, frequency, extra_config
         FROM t_source
         WHERE profile_id=? AND deleted=0 AND source_type <> 'MANUAL'
         ORDER BY id
@@ -181,6 +234,8 @@ def run_quality(conn, reset: bool = False) -> dict:
 
     tier_counter = Counter()
     interval_changes = 0
+    anchored = 0          # 本轮新落下 base_interval 锚的源数
+    skipped_paused = 0    # PAUSED 源只算分不写间隔
     for s in sources:
         s = dict(s)  # sqlite3.Row 无 .get，转 dict 统一访问
         sid = int(s["id"])
@@ -212,22 +267,48 @@ def run_quality(conn, reset: bool = False) -> dict:
             ),
         )
 
-        # 分层调度：回写 tier + 调整抓取间隔
-        new_interval = adjusted_interval(
-            s["crawl_interval_minutes"], tier, int(s["consecutive_fail_count"] or 0)
-        )
-        if new_interval != int(s["crawl_interval_minutes"] or 0):
-            interval_changes += 1
-        conn.execute(
-            "UPDATE t_source SET quality_tier=?, crawl_interval_minutes=? WHERE id=?",
-            (tier, new_interval, sid),
-        )
+        # ADR 0012 阶段 2.1/2.2：基准锚 + 只对 ACTIVE 写间隔
+        cfg = _load_extra(s.get("extra_config"))
+        base = resolve_base_interval(cfg, s.get("frequency"), DEFAULT_INTERVAL_MIN)
+        if cfg.get(BASE_INTERVAL_KEY) != base:
+            cfg[BASE_INTERVAL_KEY] = base
+            anchored += 1
+        new_interval = adjusted_interval(base, tier, int(s["consecutive_fail_count"] or 0))
+        old_interval = int(s["crawl_interval_minutes"] or 0)
+
+        if s["status"] == "ACTIVE":
+            if new_interval != old_interval:
+                interval_changes += 1
+                # 变化超阈值才留痕：每日全量重算时小幅抖动不该刷屏 t_audit_log
+                if old_interval and abs(new_interval - old_interval) / old_interval > INTERVAL_AUDIT_RATIO:
+                    conn.execute(
+                        """INSERT INTO t_audit_log
+                               (profile_id, actor, action, target_type, target_id, detail)
+                           VALUES (?, 'system', ?, 'source', ?, ?)""",
+                        (PROFILE_DEFAULT, INTERVAL_AUDIT_ACTION, str(sid),
+                         json.dumps({"name": s["name"], "tier": tier,
+                                     "from": old_interval, "to": new_interval,
+                                     "base": base},
+                                    ensure_ascii=False)),
+                    )
+            conn.execute(
+                "UPDATE t_source SET quality_tier=?, crawl_interval_minutes=?, "
+                "extra_config=? WHERE id=?",
+                (tier, new_interval, json.dumps(cfg, ensure_ascii=False), sid),
+            )
+        else:
+            # PAUSED 源：tier 照算（看板要用），间隔与 extra_config 一律不动
+            skipped_paused += 1
+            conn.execute(
+                "UPDATE t_source SET quality_tier=? WHERE id=?", (tier, sid))
 
     conn.commit()
     return {
         "sources": len(sources),
         "tiers": dict(tier_counter),
         "interval_changes": interval_changes,
+        "anchored": anchored,
+        "skipped_paused": skipped_paused,
     }
 
 
@@ -251,10 +332,21 @@ DISCOVERY_CIRCLE = {
 
 # 标题/摘要关键词 → circle_code（兜底，按优先级匹配）
 KEYWORD_CIRCLE = [
-    (("学生", "student", "教育", "校园"), "student_discounts"),
+    (("学生", "student", "教育", "校园", "学生包", "student pack", "开学季"), "student_discounts"),
     (("赛事", "挑战赛", "大赛", "hackathon", "竞赛", "比赛"), "ai_competition_domestic"),
-    (("开发者", "developer", "github", "云", "算力", "gpu", "ide"), "developer_benefits"),
-    (("token", "额度", "免费", "free", "api"), "ai_vendor_free_quota"),
+    # 2026-09-30 补：内测/公测/beta 族归内测招募圈（此前「XX公测」标题落 general）；
+    # 第二轮并入资格/身份族（白名单/体验官/众测/insider）
+    (("内测", "公测", "邀测", "灰度", "抢先体验", "白名单", "体验官", "内测员",
+      "众测", "尝鲜", "种子用户", "testflight", "beta", "waitlist", "early access",
+      "insider", "canary", "preview program", "early adopter"),
+     "ai_beta_recruitment"),
+    # 第二轮：开发者计划/初创包归开发者福利圈
+    (("开发者", "developer", "github", "云", "算力", "gpu", "ide",
+      "开发者计划", "startup program", "初创"), "developer_benefits"),
+    # 第二轮：空投/赠金/码族发放形态归免费额度圈
+    (("token", "额度", "免费", "free", "api", "空投", "赠金", "抵扣金", "体验金",
+      "兑换码", "激活码", "序列号", "大礼包", "礼包", "代金券", "airdrop", "credits"),
+     "ai_vendor_free_quota"),
     (("国补", "口令", "会员", "限免", "福利码", "信用卡"), "consumer_auxiliary"),
 ]
 
@@ -352,6 +444,16 @@ def main():
         print(f"[quality] 圈层标签: 关联命中 {c['tagged_by_source']} | 启发式兜底 {c['tagged_by_heuristic']} | 合计 {c['total']}")
     finally:
         conn.close()
+
+
+
+
+# ---- 词表外置回填（specs/002 批 1-2 / ADR 0017）：ext 缺失=no-op，malformed=fail-loud ----
+try:
+    import wordlists as _wordlists
+    _wordlists.backfill(__name__)
+except ImportError:
+    pass
 
 
 if __name__ == "__main__":

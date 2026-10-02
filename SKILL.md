@@ -10,6 +10,8 @@ info-gap-radar 是一个自主迭代的**项目**（目标：开源到 GitHub）
 # 前置：Clash 保持开启，进程设 RADAR_PROXY=http://127.0.0.1:7897
 python scripts/radar.py pipeline        # 采集（含官方页盯梢 WEB_PAGE_WATCH）→实体化→评分→核验→判定器→心跳
 python scripts/radar.py doctor          # 体检；有 CRIT 立即上报用户
+# doctor「搜索层执行」WARN（近 24h frontier 回填 0 次 + ai_search 产出 0 条）= 搜索层没跑：
+#   必须先补一轮下方搜索层①-④再收工——这是可审计硬闸门，不是建议（2026-09-30 真集成）
 # 【真值核验，每轮必跑】对当日榜单头部 ≤10 条做外部核实（2026-09-26 立项，治理"act 0/30天"）：
 #   ① 读 reports/ 当日羊毛日报_*.md（无则羊毛总榜_*.md）的置顶+前 10 条（#id + url + 领取路径）
 #   ② 逐条 WebFetch/WebSearch 实地核验：URL 与内容相符？活动在期？领取路径真实存在？
@@ -19,19 +21,19 @@ python scripts/radar.py doctor          # 体检；有 CRIT 立即上报用户
 #        --status 可领|已领完|信息不足 [--expiry X --value-cny N --howto "..."] --note "证据"
 #      （变化才写福利字段并更新 last_verified_at；核验不了传 --unverified 仅留痕）
 #   ④ CRIT 级发现（榜单头部大额假羊毛/状态错标）连同证据立即上报用户。
-# AI 自译补 t_translation 翻译缺口
-# 【搜索层，必跑】走既有 prospect 编排（勿裸 ingest）：
-#   ① python scripts/radar.py prospect plan   → 取探索任务（假设前沿 frontier 假设排最前）
-#   ② 假设前沿条目（kind=frontier，带 hypothesis_id）优先搜，搜完必回填（空手也回填）：
-#      python scripts/radar.py frontier result --id N --wool K --evidence "羊毛URL/标题"
-#      （wool=本次搜到的可领羊毛条数；只搜不回填 = 前沿失明，进化选择会失灵）
-#   ③ 按任务 + references/watchlist.json 的 search_playbook 搜索开放网页
-#   ④ 命中的羊毛用 python scripts/radar.py prospect harvest 回填（或 ingest --task-id）
-#      ⚠️ harvest 只喂真羊毛（有可领取路径的条目）——只发现新站没有羊毛时，改用
-#      python scripts/radar.py candidates add <域名> --name "站名"
-#      严禁把导航页/聚合站当"发现"走 harvest 入库（2026-09-26 回测事故：9 条聚合站污染 topic 池）
-#   ⑤ 发现新官方活动页 → 加进 watchlist.json 的 watch_pages（scan 自动消费）；
-#      `frontier status` 的「盯梢建议」（no_feed 站点）人工判断后才进 watchlist，不自动改
+# AI 自译补 t_translation 翻译缺口（机制化，勿再写临时脚本）：
+#   python scripts/radar.py self-translate plan --limit 40   → 取待译外文标题（JSON）
+#   agent 逐条翻译 → python scripts/radar.py self-translate apply --file <{原文:译文}.json>
+# 【搜索层，必跑】完整流程按 docs/search-layer-runbook.md 执行（2026-09-30 固化）：
+#   每日首轮心跳全类目深挖（双搜索员：中文组+英文组，playbook 30 词逐个搜）；
+#   其余心跳 doctor「搜索层执行」WARN 时才补。收尾三连缺一不可：
+#   ① prospect harvest --file <findings.json>   ② prospect record "每个搜过的词"
+#   ③ enrich-welfare --limit 30（新 harvest 自动新鲜度优先，无需先 score）
+#   frontier 假设（ADR 0006 冻结中，用户批准解冻后恢复）：frontier plan 取假设优先搜，
+#   搜完必 frontier result --id N --wool K --evidence "URL"（空手也回填，不回填=前沿失明）
+#   ⚠️ harvest 只喂真羊毛——只发现新站没有羊毛用 candidates add <域名>
+#   （2026-09-26 事故：9 条聚合站借道 harvest 污染 topic 池）；
+#   发现新官方活动页 → 加进 watchlist.json 的 watch_pages（frontier 盯梢建议人工批准，不自动改）
 python scripts/radar.py digest --search   # 🐑 羊毛日报（默认，只报当天；--board=累计总榜；--legacy=旧四席）
 ```
 

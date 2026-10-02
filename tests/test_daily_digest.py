@@ -43,6 +43,8 @@ class TestDailyDigest(unittest.TestCase):
         # （否则会连到真实 radar_live.db；tests/test_ledger_admission.py 同款防护）
         self._orig_defaults = db.get_connection.__defaults__
         db.get_connection.__defaults__ = (self.path,)
+        # 判定前移（ADR 0013）会调真 DeepSeek API——测试必须密闭
+        self._had_key = os.environ.pop("DEEPSEEK_API_KEY", None)
         self._orig_report_dir = digest.REPORT_DIR
         digest.REPORT_DIR = Path(tempfile.mkdtemp(prefix="daily_report_"))
         self._orig_inbox_dir = act_inbox.INBOX_DIR
@@ -53,6 +55,8 @@ class TestDailyDigest(unittest.TestCase):
         self.conn.close()
         digest.REPORT_DIR = self._orig_report_dir
         act_inbox.INBOX_DIR = self._orig_inbox_dir
+        if self._had_key is not None:
+            os.environ["DEEPSEEK_API_KEY"] = self._had_key
 
     def _mk_source(self, name: str) -> int:
         cur = self.conn.execute(

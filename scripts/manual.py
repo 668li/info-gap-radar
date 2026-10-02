@@ -132,9 +132,10 @@ def ingest(conn, text: str, url: str | None = None, channel: str = "user_reporte
         # 等于把每条手动投喂都判成"只对普通消费者有用"——微电子/EDA 这类本专业内容
         # 因此被标成"跨圈·和你画像无关"（2026-09-10 事故）。改为按标题关键词推断。
         prof = persona.infer_profiles(f"{title} {text[:300]}")
-        # 福利类型：entity.py 的自动聚合话题会走 _welfare_type_candidate，手动通道原先漏了，
+        # 福利类型：entity.py 的自动聚合话题会走 guards.welfare_type_for_title，手动通道原先漏了，
         # 导致"免费完整授权"这类资源在简报里拿不到福利框架（2026-09-10 对齐两条通道）。
-        wt = "免费额度" if guards._welfare_type_candidate(title) else None
+        # 2026-09-30 归类同尺：内测/公测/beta 族归「内测名额」。
+        wt = guards.welfare_type_for_title(title)
         cur2 = conn.execute(
             """
             INSERT INTO t_topic

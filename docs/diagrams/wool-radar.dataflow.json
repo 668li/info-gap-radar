@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "AI 羊毛雷达 · 数据流全景",
+    "locale": "zh-CN",
+    "output": "docs/diagrams/wool-radar.dataflow.html",
+    "quality_profile": "showcase"
+  },
+  "stages": [
+    { "label": "信源面" },
+    { "label": "采集与加工" },
+    { "label": "富化与准入" },
+    { "label": "产物与回执" }
+  ],
+  "nodes": [
+    { "id": "registry", "type": "external", "label": "信源注册表", "sublabel": "watchlist · t_source", "tag": "123 ACTIVE", "stage": 0, "row": 0 },
+    { "id": "health", "type": "security", "label": "信源死亡熔断", "sublabel": "source_health", "tag": "降频 · PAUSE", "stage": 0, "row": 1 },
+    { "id": "scan", "type": "backend", "label": "fetcher.run_scan", "sublabel": "限频 · 去重抓取", "tag": "Clash 代理", "stage": 1, "row": 0 },
+    { "id": "store", "type": "database", "label": "radar_live.db", "sublabel": "落库 · 实体化 · 评分", "tag": "stdlib SQLite", "stage": 1, "row": 1 },
+    { "id": "enrich", "type": "backend", "label": "富化 + 真值核验", "sublabel": "welfare_enrich", "tag": "howto / expiry / 实抓", "stage": 2, "row": 0 },
+    { "id": "judge", "type": "security", "label": "LLM 四要素判定器", "sublabel": "wool_judge", "tag": "ADR 0010 · admit=0 出榜", "stage": 2, "row": 1 },
+    { "id": "daily", "type": "frontend", "label": "日报 digest", "sublabel": "只报当天新货 · 空日留白", "tag": "ADR 0011", "stage": 3, "row": 0 },
+    { "id": "board", "type": "frontend", "label": "总榜 board", "sublabel": "累计存货 · 纯视图", "tag": "ADR 0011", "stage": 3, "row": 1 }
+  ],
+  "flows": [
+    { "id": "f-pick", "from": "registry", "to": "scan", "label": "到点抓取", "classification": "crawl_interval" },
+    { "id": "f-land", "from": "scan", "to": "store", "label": "落库 · 实体化", "classification": "去重 · 话题聚类", "labelAt": [315, 314] },
+    { "id": "f-signal", "from": "store", "to": "health", "label": "7 天产出与失败信号", "classification": "零新增 · 结构突变" },
+    { "id": "f-breaker", "from": "health", "to": "registry", "label": "降频 · PAUSE 回写", "classification": "止损抓取预算", "variant": "security" },
+    { "id": "f-enrich", "from": "store", "to": "enrich", "label": "补齐领取路径", "classification": "浏览器通道", "labelDy": 30 },
+    { "id": "f-admit", "from": "enrich", "to": "judge", "label": "四要素判定", "classification": "是否羊毛 · 额度 · 截止", "labelAt": [530, 314] },
+    { "id": "f-daily", "from": "judge", "to": "daily", "label": "admit 条目", "classification": "CN 当日窗口", "variant": "emphasis", "labelDy": -30 },
+    { "id": "f-board", "from": "judge", "to": "board", "label": "累计入榜", "classification": "纯视图不写库", "route": "vertical-channel", "labelDy": 30 }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "分层判定制（ADR 0010）",
+      "items": [
+        "L0 词表粗筛降职为前置闸",
+        "L1 LLM 四要素判定器（admit / 额度 / 截止）",
+        "L2 元组序排序 · L3 金标离线重放校准"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "护城河 = 周转速度",
+      "items": [
+        "四回路闭环：扩源 → 采集 → 判定 → 回执入标尺",
+        "act 收件箱四态回执（✅❌🚫👀💾）以金标为唯一硬指标"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "失败不阻断",
+      "items": [
+        "增强层独立 try/except，抓取链抖动不挡主链路",
+        "RSSHub 403、盯梢层 JS 页 0 抽取为已知瓶颈"
+      ]
+    }
+  ]
+}

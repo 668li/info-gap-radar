@@ -43,6 +43,7 @@ import mab
 import digest
 import audit
 import discovery
+import source_scout
 import explore
 import interaction
 import scenario
@@ -158,6 +159,15 @@ def main():
     p_ti.add_argument("--dry-run", action="store_true", help="只算不写")
     p_shl = sub.add_parser("source-health", help="信源结构性死亡熔断（ADR 0009）：零新增/连续失败/结构突变/关键词脱轨 → 降频或 PAUSE（每日一次，X/浏览器/盯梢源豁免）")
     p_shl.add_argument("--dry-run", action="store_true", help="只算不写")
+    p_rv = sub.add_parser("revive", help="复活 PAUSED 源（ADR 0012）：清失败计数 + 间隔回默认，默认只预览")
+    p_rv.add_argument("--ids", type=int, nargs="+", required=True, metavar="ID",
+                      help="要复活的源 id（必填，无 --all：PAUSE 是不可逆降权，复活须显式点名）")
+    p_rv.add_argument("--reason", default="", help="复活理由，写入 t_audit_log 留痕")
+    p_rv.add_argument("--apply", action="store_true", help="真写库（缺省只预览）")
+    p_srcs = sub.add_parser("sources", help="信源价值榜（ADR 0012）：独占话题率 + 收缩精度 + Wilson 区间（只读）")
+    p_srcs.add_argument("--limit", type=int, default=30, help="显示条数（默认 30）")
+    p_srcs.add_argument("--window", type=int, default=30, help="独占率统计窗口天数（默认 30）")
+    p_srcs.add_argument("--active", action="store_true", help="只看 ACTIVE 源")
     sub.add_parser("backup", help="每日数据资产备份：主库快照+金标注+act收件箱 → 仓库外 info-gap-radar-backups/（每日一次，保留 14 天）")
     p_bk = sub.add_parser("backup-dry", help="备份预览：只算体积不写盘")
     p_ver = sub.add_parser("verify", help="真值核验差分回填（spec R10/R11；核验不了传 --unverified）")
@@ -204,6 +214,17 @@ def main():
     sub.add_parser("seed-sources", help="把 sources.json 的新类目增量入库（不破坏现有数据）")
 
     p_ing = sub.add_parser("ingest", help="手动投喂一条信息差（用户报告/直播/AI搜索突破）")
+
+    p_scout = sub.add_parser(
+        "scout", help="信源侦察（ADR 0015）：领域名词→引擎自寻源→probe→候选入池（不自动转正）")
+    p_scout.add_argument("--topic", required=True, help="领域名词，如：教育信息差")
+    p_scout.add_argument("--keywords", default="",
+                         help="逗号分隔领域关键词（缺省=topic 本身）")
+    p_scout.add_argument("--probe-limit", type=int, default=source_scout.PROBE_CAP,
+                         help=f"本轮 probe 上限（默认 {source_scout.PROBE_CAP}）")
+    p_scout.add_argument("--no-probe", action="store_true", help="只搜索入池，不探测")
+    p_scout.add_argument("--no-write", action="store_true", help="干跑：不落库，报告照出")
+    p_scout.add_argument("--json", action="store_true", help="输出 JSON（供 agent 消费）")
     p_ing.add_argument("text", help="提示文本")
     p_ing.add_argument("--url", default=None)
     p_ing.add_argument("--channel", default="user_reported",
@@ -281,9 +302,9 @@ def main():
     p_mab = sub.add_parser("mab", help="M7-④ 探索调度：查看信源 UCB（多臂老虎机）排名")
     p_mab.add_argument("--top", type=int, default=15)
 
-    p_rent = sub.add_parser("rent", help="第 3 刀·源交租金：连续 N 天未产出福利/S/A 的 ACTIVE 信源自动 PAUSE")
+    p_rent = sub.add_parser("rent", help="源交租金建议（advisory，ADR 0012 起不再 PAUSE）：连续 N 天未产出福利/S/A 的 ACTIVE 信源")
     p_rent.add_argument("--days", type=int, default=14, help="宽限期（天），默认 14")
-    p_rent.add_argument("--apply", action="store_true", help="实际 PAUSE（默认仅 dry-run 预览）")
+    p_rent.add_argument("--apply", action="store_true", help="写 advisory 留痕到 t_audit_log（默认仅预览，仍不改任何源状态）")
 
     p_dig = sub.add_parser("digest", help="🐑 每日羊毛日报（默认，只报今天出现的信息）+ 隐式反馈；--board=累计总榜；--legacy=旧四席精选")
     p_dig.add_argument("--date", default=None, help="YYYY-MM-DD（默认今天）")
@@ -379,6 +400,14 @@ def main():
     p_frr.add_argument("--evidence", default="", help="羊毛出处（URL/标题，出处闸留证）")
     fr_sub.add_parser("seed", help="站点假设实证播种（网络探测+L4闸门+转正，pipeline 自动跑）")
     fr_sub.add_parser("status", help="前沿健康度：状态计数/高奖励榜/盯梢建议")
+
+    p_st = sub.add_parser("self-translate", help="AI 自译机制化：plan 取待译外文标题（JSON），apply 回填译文缓存")
+    st_sub = p_st.add_subparsers(dest="st_cmd")
+    p_stp = st_sub.add_parser("plan", help="取近 N 天未翻译外文标题（打印 JSON 数组，agent 逐条翻译）")
+    p_stp.add_argument("--limit", type=int, default=40, help="最多取 N 条（默认 40）")
+    p_stp.add_argument("--days", type=int, default=2, help="回看天数（默认 2）")
+    p_sta = st_sub.add_parser("apply", help="回填译文：JSON 文件格式 {\"原文\": \"中文译文\"}")
+    p_sta.add_argument("--file", required=True, help="译文映射 JSON 文件路径")
 
     args = ap.parse_args()
     cmd = args.cmd or "pipeline"
@@ -573,6 +602,41 @@ def main():
                   + ("（dry-run 未写库）" if st.get("dry") else ""))
             for c in (st["paused"] + st["demoted"] + st["observe"])[:20]:
                 print(f"    [{c['id']}] {c['name']}: {' / '.join(c['signals'])} → {c['action']}")
+    elif cmd == "revive":
+        import source_health
+        conn = db.get_connection()
+        try:
+            st = source_health.revive(conn, args.ids, reason=args.reason,
+                                      dry_run=not args.apply)
+        finally:
+            conn.close()
+        verb = "预览复活" if st["dry"] else "已复活"
+        print(f"[radar] {verb}: {len(st['revived'])} / 跳过 {len(st['skipped'])}"
+              + ("（未写库，加 --apply 生效）" if st["dry"] else ""))
+        for c in st["revived"]:
+            print(f"    [{c['id']}] {c['name']}: PAUSED → ACTIVE"
+                  f"（失败计数 {c['from_fail']}→0，间隔 {c['from_interval']}→"
+                  f"{source_health.RESET_INTERVAL_MIN}min）")
+        for c in st["skipped"]:
+            print(f"    [{c['id']}] {c.get('name', '')}: 跳过 — {c['reason']}")
+    elif cmd == "sources":
+        import source_value
+        conn = db.get_connection()
+        try:
+            rep = source_value.build_report(conn, window_days=args.window)
+            print(source_value.render_table(rep, limit=args.limit, only_active=args.active))
+            g = rep["gold"]
+            if g["unmatched_names"] or g["ambiguous_names"]:
+                print("\n金标映射留痕（不静默丢弃）：")
+                print("  说明：下列 source_name 未匹配到源名，但其中带 topic_id 的已由"
+                      "证据关联路径找回；只有既无源名也无话题关联的才真正丢失。")
+                for nm, c in list(g["unmatched_names"].items())[:5]:
+                    print(f"  源名未匹配 {nm!r}: {c} 条")
+                for nm, c in list(g["ambiguous_names"].items())[:5]:
+                    print(f"  源名重名 {nm!r}: 匹配到 {c} 个 source_id，本条不计入")
+            print("\n（只读报表，不写库。quality_tier 不在此列：92 个源同为 A 档，无区分度。）")
+        finally:
+            conn.close()
     elif cmd in ("backup", "backup-dry"):
         import backup
         conn = db.get_connection()
@@ -644,6 +708,15 @@ def main():
                 print(f"[radar] 已新增信源: {args.name} ({url}) channel={args.channel}")
         finally:
             conn.close()
+    elif cmd == "scout":
+        kws = [k for k in (args.keywords or "").split(",") if k.strip()] or [args.topic]
+        rep = source_scout.run_scout(
+            args.topic, kws, probe_limit=args.probe_limit,
+            do_probe=not args.no_probe, write=not args.no_write)
+        if args.json:
+            print(json.dumps(rep, ensure_ascii=False, indent=1))
+        else:
+            print(source_scout.render_report(rep))
     elif cmd == "seed-sources":
         conn = db.get_connection()
         try:
@@ -940,18 +1013,22 @@ def main():
         try:
             cands = rent_policy.evaluate(conn, args.days)
             if not cands:
-                print(f"[rent] 宽限期 {args.days} 天内，无 ACTIVE 信源需 PAUSE（都还在交租，或从未交租被豁免）。")
+                print(f"[rent] 宽限期 {args.days} 天内，无 ACTIVE 信源需关注（都还在交租，或从未交租被豁免）。")
             else:
-                print(f"[rent] 宽限期 {args.days} 天：{len(cands)} 个 ACTIVE 信源入选 PAUSE 候选：")
+                print(f"[rent] 宽限期 {args.days} 天：{len(cands)} 个 ACTIVE 信源建议关注：")
                 for c in cands:
                     print(f"  #{c['id']} {c['name'][:34]:34} 上次交租={c['last_rent_paid']} 距今{c['age_days']}天 "
                           f"(ch={c['channel_type']}, prio={c['priority']}) {c.get('reason') or ''}")
+                print("[rent] ADR 0012 起本命令**不再 PAUSE 任何源**（--apply 只写 advisory 留痕）。")
+                print("[rent] 理由：last_rent_paid 只在手动跑 purify.run() 时刷新，自动心跳不经过它，")
+                print("[rent]       所以 age_days 量的是「距上次手动跑 purify」而非「距上次产出」。")
+                print("[rent]       不可逆降权改由 `radar.py source-health`（结构信号）决定；")
+                print("[rent]       要复活已 PAUSE 的源用 `radar.py revive --ids ... --apply`。")
+                n = rent_policy.log_advice(conn, cands, dry_run=not args.apply)
                 if args.apply:
-                    n = rent_policy.apply_pause(conn, [c["id"] for c in cands],
-                                                reasons={c["id"]: c.get("reason") for c in cands})
-                    print(f"[rent] 已 PAUSE {n} 个信源（不删除，可手动复活）。")
+                    print(f"[rent] 已写 {n} 条 advisory 留痕（action=rent_advice / actor=advisory），源状态未变。")
                 else:
-                    print("[rent] 以上为预览（dry-run）。加 --apply 才真正 PAUSE。")
+                    print(f"[rent] 以上为预览（dry-run，未写留痕）。加 --apply 写 advisory 留痕。")
         finally:
             conn.close()
     elif cmd == "mark":
@@ -1109,6 +1186,26 @@ def main():
                         print(f"  #{w['id']} {w['text']} ({(w['parent'] or '')[:40]})")
             else:
                 print("[radar] 用法: radar.py frontier generate|plan|result|seed|status")
+        finally:
+            conn.close()
+    elif cmd == "self-translate":
+        import self_translate
+        db.init_db()
+        conn = db.get_connection()
+        try:
+            if args.st_cmd == "plan":
+                titles = self_translate.plan(conn, limit=args.limit, days=args.days)
+                print(json.dumps(titles, ensure_ascii=False, indent=1))
+                print(f"[self-translate] 待译 {len(titles)} 条（agent 翻完写 JSON 调 apply）")
+            elif args.st_cmd == "apply":
+                with open(args.file, encoding="utf-8") as f:
+                    pairs = json.load(f)
+                if not isinstance(pairs, dict):
+                    raise SystemExit("[self-translate] --file 须为 {原文: 译文} 映射 JSON")
+                n = self_translate.apply(conn, pairs)
+                print(f"[self-translate] 回填 {n} 条译文（重复/空值跳过）")
+            else:
+                p_st.print_help()
         finally:
             conn.close()
     elif cmd == "pipeline":

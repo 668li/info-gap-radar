@@ -168,9 +168,23 @@ def _is_media_link(u: str) -> bool:
     return bool(_MEDIA_LINK_RE.search(u or ""))
 
 
+#: 无障碍跳转链接——jina 读页渲染成 `[Skip to main content](url)`，锚点与站点
+#: 根 URL 都不是领取页（#2335 Anthropic 三条 howto 全是 Skip to 页脚/正文）。
+#: 空锚文本 `[](url)` 同杀：那基本是图片/图标链接（沿用 #203 图片链接口径）。
+_SKIP_LINK_RE = re.compile(
+    r"(?:\[(?:skip\s+to|跳到|跳至|返回顶部)[^\]]*\]|\[\])\([^)]*\)", re.I)
+#: 纯片段锚点（https://host#x / https://host/#x）——同批剔除，URL 自身即无领取路径
+_ANCHOR_ONLY_RE = re.compile(r"^https?://[^/?#]+/?#", re.I)
+
+
+def _is_jump_link(u: str) -> bool:
+    return bool(_ANCHOR_ONLY_RE.match(u or ""))
+
+
 def extract_links(body: str) -> list[str]:
     if not body:
         return []
+    body = _SKIP_LINK_RE.sub(" ", body)
     seen: list[str] = []
     for m in URL_RE.finditer(body):
         u = m.group(0).rstrip(".,;:)")
@@ -181,7 +195,7 @@ def extract_links(body: str) -> list[str]:
         d = m.group(0).strip().lower()
         if d not in seen and not any(d in u for u in seen):
             seen.append(d)
-    return [u for u in seen if not _is_media_link(u)]
+    return [u for u in seen if not _is_media_link(u) and not _is_jump_link(u)]
 
 
 def extract_codes(body: str) -> list[str]:
@@ -238,11 +252,19 @@ def detect_claimed_out(body: str) -> tuple[bool, list[str]]:
 
 
 def build_howto(body: str, links: list[str], codes: list[str]) -> str | None:
-    """拼接"怎么领"：动作句 + 链接 + 兑换码。"""
+    """拼接"怎么领"：动作句 + 链接 + 兑换码。
+
+    ADR 0014 FR-005 噪声闸（错站抽样实证）：新闻导语句（#232 howto=PANews
+    报道）不取为动作句；引流广告正文（#664 低价中转开票）整体否决——动作句
+    全被否决且无链接/兑换码 → None（判信息不足，条目不删，回退裸域名 ⏳）。"""
     if not body:
         return None
     sents = split_sentences(body)
     action_sents = [s for s in sents if any(w in s for w in ACTION_WORDS)]
+    # 噪声句剔除：新闻导语 / 引流广告（形态常量在 guards，禁内联）
+    action_sents = [s for s in action_sents
+                    if not guards.HOWTO_NEWS_LEAD_RE.search(s)
+                    and not guards.HOWTO_AD_RE.search(s)]
     # 去重、限制长度，避免把全文塞进来
     seen = set()
     picked: list[str] = []
@@ -260,7 +282,12 @@ def build_howto(body: str, links: list[str], codes: list[str]) -> str | None:
     if codes:
         parts.append("兑换码/邀请码: " + " ".join(codes[:5]))
     text = "\n".join(parts).strip()
-    return text[:600] if text else None
+    if not text:
+        return None
+    # 正文整体是引流广告而动作句全被否决 → 不产出（防只剩链接凑数的广告页）
+    if guards.HOWTO_AD_RE.search(body) and not picked:
+        return None
+    return text[:600]
 
 
 #: 窄口径领取动词（2026-09-28 第七轮）：判定 has_claim_path 用——宽口径
@@ -478,12 +505,50 @@ def migrate_expired_status(conn, today: str | None = None) -> int:
 # 数据库交互
 # =====================================================================
 
-def select_welfare_topics(conn, source_id: int, limit: int) -> list[dict]:
-    """选取尚未抓取正文的话题，按价值降序。
+#: 跨源选择公共 WHERE/JOIN（两队分票共用；manual:// 哨兵是渠道占位假 URL，
+#: 抓不到正文，直接排除——2026-09-30 真集成）。
+_CROSS_SELECT_BASE = """
+    SELECT t.id, t.title, t.comprehensive_score, t.est_value_cny
+    FROM t_topic t
+    JOIN t_topic_source_rel rel ON rel.topic_id = t.id
+    JOIN t_raw_item ri ON ri.id = rel.raw_item_id
+    LEFT JOIN t_wool_shadow ws ON ws.profile_id = t.profile_id AND ws.topic_id = t.id
+         AND ws.id = (SELECT MAX(ws2.id) FROM t_wool_shadow ws2
+                      WHERE ws2.profile_id = t.profile_id AND ws2.topic_id = t.id)
+    WHERE t.deleted = 0
+      AND t.welfare_enriched_at IS NULL
+      AND (t.welfare_status IS NULL OR t.welfare_status NOT LIKE '%失效%')
+      AND ri.url IS NOT NULL
+      AND ri.url NOT LIKE 'manual://%'
+      AND ({tier_pred})
+    GROUP BY t.id
+    ORDER BY {order}, (t.est_value_cny IS NULL), t.est_value_cny DESC,
+             (t.comprehensive_score IS NULL), t.comprehensive_score DESC
+    LIMIT ?
+"""
 
-    source_id>0：单福利源（如 750=linux.do 福利板）。
-    source_id=0：跨源模式——凡带出处 URL、未富化、未被反馈杀死的全库话题，
-    按 est_value_cny > comprehensive_score 降序（2026-09-26 富化前移）。
+# 队 A：影子校验——判定不一致（影子为正且现行词面闸未命中），R12 tier0 原样保留
+_TIER0_PRED = "ws.band IN ('pass', 'uncertain') AND COALESCE(ws.gate_wool, 1) = 0"
+# 队 B：搜索层战果（ai_search 未富化）优先，其后影子 uncertain，再其余价值序。
+# ai_search 内部按 created_at DESC（2026-09-30 内化修复）：新鲜羊毛最可能仍可领，
+# 且刚 harvest 的条目还没跑评分（est 为 NULL），按 est 排会让新战果沉底——
+# 必须"先 score 再富化"的时序依赖由此根除。
+_TIER1_PRED = f"NOT ({_TIER0_PRED})"
+_TIER1_ORDER = ("CASE WHEN t.discovery_channel = 'ai_search' THEN 0"
+                " WHEN ws.band = 'uncertain' THEN 1 ELSE 2 END,"
+                " (t.created_at IS NULL), t.created_at DESC")
+
+
+def select_welfare_topics(conn, source_id: int, limit: int) -> list[dict]:
+    """选取尚未抓取正文的话题。source_id>0 单源；source_id=0 跨源两队分票。
+
+    source_id=0（2026-09-30 真集成改造）：配额对半分给两个队列，空队名额
+    回流另一队——
+      队A 影子校验（R12 tier0：影子 pass/uncertain 且现行闸门漏）；
+      队B 搜索层战果优先（ai_search 未富化）→ 影子 uncertain → 其余价值序。
+    为什么分票不排序：影子校验积压曾达 1080 条，单队 FIFO 下任何"插队"
+    都名存实亡（30 配额/轮要 36 轮才轮到搜索层，约 9 天）——分票保证两条
+    队每轮都有确定进展，用户可见的 ✅ 不再被内部校验饿死。
     """
     if source_id > 0:
         rows = conn.execute(
@@ -500,36 +565,28 @@ def select_welfare_topics(conn, source_id: int, limit: int) -> list[dict]:
             """,
             (source_id, limit),
         ).fetchall()
-    else:
-        # 2026-09-26 spec R12（审查 P1-2）：不确定集优先——①影子为正且现行词面闸
-        # 未命中（影子新召回，判定不一致）②影子中段 uncertain ③其余按原价值序。
-        # 未影子化（无 ws 行）归 ③，不因影子缺数据而插队。
-        rows = conn.execute(
-            """
-            SELECT t.id, t.title, t.comprehensive_score, t.est_value_cny
-            FROM t_topic t
-            JOIN t_topic_source_rel rel ON rel.topic_id = t.id
-            JOIN t_raw_item ri ON ri.id = rel.raw_item_id
-            LEFT JOIN t_wool_shadow ws ON ws.profile_id = t.profile_id AND ws.topic_id = t.id
-                 AND ws.id = (SELECT MAX(ws2.id) FROM t_wool_shadow ws2
-                              WHERE ws2.profile_id = t.profile_id AND ws2.topic_id = t.id)
-            WHERE t.deleted = 0
-              AND t.welfare_enriched_at IS NULL
-              AND (t.welfare_status IS NULL OR t.welfare_status NOT LIKE '%失效%')
-              AND ri.url IS NOT NULL
-            GROUP BY t.id
-            ORDER BY CASE
-                       WHEN ws.band IN ('pass', 'uncertain') AND COALESCE(ws.gate_wool, 1) = 0 THEN 0
-                       WHEN ws.band = 'uncertain' THEN 1
-                       ELSE 2
-                     END,
-                     (t.est_value_cny IS NULL), t.est_value_cny DESC,
-                     (t.comprehensive_score IS NULL), t.comprehensive_score DESC
-            LIMIT ?
-            """,
+        return _filter_offtopic([dict(r) for r in rows], limit)
+    half_a = (limit + 1) // 2
+    rows_a = [dict(r) for r in conn.execute(
+        _CROSS_SELECT_BASE.format(tier_pred=_TIER0_PRED, order="(t.est_value_cny IS NULL)"),
+        (half_a * 3,),
+    ).fetchall()][:half_a]  # 多取备deny过滤，但队A只许吃半队，剩余名额回流队B
+    want_b = limit - len(rows_a)
+    rows_b: list[dict] = []
+    if want_b > 0:
+        rows_b = [dict(r) for r in conn.execute(
+            _CROSS_SELECT_BASE.format(tier_pred=_TIER1_PRED, order=_TIER1_ORDER),
+            (want_b * 3,),
+        ).fetchall()][:want_b]
+    rows = rows_a + rows_b
+    # 空队/欠额名额回流：队B不足时余量回灌队A（最大化每轮吞吐，不分票失效）
+    if len(rows) < limit:
+        got = {r["id"] for r in rows}
+        rows += [dict(r) for r in conn.execute(
+            _CROSS_SELECT_BASE.format(tier_pred=_TIER0_PRED, order="(t.est_value_cny IS NULL)"),
             (limit * 3,),
-        ).fetchall()
-    return _filter_offtopic([dict(r) for r in rows], limit)
+        ).fetchall() if r["id"] not in got][: limit - len(rows)]
+    return _filter_offtopic(rows, limit)
 
 
 #: 富化选取专用 deny（2026-09-28）：只拦比赛类预算杀手。刻意不用整张
@@ -1160,6 +1217,16 @@ def run_verification(conn, topn: int = VERIFY_TOPN_DEFAULT,
             (PROFILE_DEFAULT, json.dumps(stats, ensure_ascii=False)))
         conn.commit()
     return {"stats": stats, "results": results}
+
+
+
+
+# ---- 词表外置回填（specs/002 批 1-2 / ADR 0017）：ext 缺失=no-op，malformed=fail-loud ----
+try:
+    import wordlists as _wordlists
+    _wordlists.backfill(__name__)
+except ImportError:
+    pass
 
 
 if __name__ == "__main__":

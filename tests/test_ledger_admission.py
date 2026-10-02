@@ -278,6 +278,9 @@ class TestLedgerSplitIntegration(unittest.TestCase):
         self.path = os.path.join(self.tmpdir, "ledger_test.db")
         init_db(self.path)
         self.conn = get_connection(self.path)
+        # 判定前移（ADR 0013）会调真 DeepSeek API——测试必须密闭：摘掉 key，
+        # _judge_newcomers 见 no_key 即降级跳过
+        self._had_key = os.environ.pop("DEEPSEEK_API_KEY", None)
         # generate_ledger 内部 get_connection() 无参 → patch 默认参数指向 temp 库
         # （否则会连到真实 radar_live.db，tests/test_digest_rules.py 同款防护）
         self._orig_defaults = db.get_connection.__defaults__
@@ -294,6 +297,8 @@ class TestLedgerSplitIntegration(unittest.TestCase):
         self.conn.close()
         digest.REPORT_DIR = self._orig_report_dir
         act_inbox.INBOX_DIR = self._orig_inbox_dir
+        if self._had_key is not None:
+            os.environ["DEEPSEEK_API_KEY"] = self._had_key
         if os.path.exists(self.path):
             os.remove(self.path)
         if os.path.exists(self.tmpdir):

@@ -53,6 +53,32 @@ WELFARE_STRONG = (
     "注册送", "送会员", "送额度", "送福利", "送时长", "送 token", "送 Token", "免费送", "试用",
     # 英文（2026-09-25 根治：TG 线报英文羊毛在标注层同样漏，与 digest/entity 词表同步）
     "giveaway", "100% off", "limited time", "redeem", "promo code", "free tier",
+    # 内测/公测/抢先体验族（2026-09-30 用户：千问模型内测全然不知——
+    # 内测申请本身就是信息差羊毛，资格词必须算强福利信号，与 purify 归类词表同步）
+    "内测", "公测", "邀测", "灰度", "抢先体验", "提前体验", "测试资格",
+    "beta", "closed beta", "public beta", "early access", "waitlist",
+    # 2026-09-30 第二轮全族延伸（同日，用户「多延伸」拍板）。纪律：只收领取
+    # 对象/动作复合词，纯紧迫词（限量/先到先得）不上本表——防 0906「单字送」
+    # 标签膨胀事故重演，紧迫语义归 digest 嗅探层与 ontology 搜索原子。
+    # 资格/身份族
+    "白名单", "体验官", "内测员", "众测", "尝鲜", "种子用户", "创始用户",
+    "共创计划", "体验团",
+    # 版本形态族
+    "预览版", "抢先版", "开发者预览",
+    # 发放/空投族
+    "空投", "赠金", "抵扣金", "体验金", "代金", "大礼包", "礼包",
+    "白送", "白给", "免单", "薅",
+    # （「0元」「开学季」刻意不上本表：「500元」含「0元」子串、季节词无领取对象
+    #  ——0906「单字送」同课；两词归 digest 嗅探层与 ontology 限定词）
+    # 学生/开发者包族
+    "学生包", "教育包", "开发者包",
+    # 英文延伸：资格族 + 发放族 + 包族
+    "whitelist", "insider program", "insider build", "canary", "dev preview",
+    "preview program", "early adopter", "sneak peek", "first look",
+    "airdrop", "freebie", "gift code", "redemption code", "referral code",
+    "invite code", "free credit", "free credits", "starter pack", "starter kit",
+    "starter credits", "welcome credit", "sign-up bonus", "signup bonus",
+    "student pack", "student plan", "on the house", "no cost",
 )
 # 娱乐/家庭/明星叙事一票否决词（真福利标题几乎不可能含这些）
 _WELFARE_NARRATIVE_NOISE = (
@@ -74,6 +100,42 @@ def _welfare_type_candidate(title: str | None) -> bool:
         return False
     tl = t.lower()
     return any(w in tl for w in WELFARE_STRONG)
+
+
+#: 福利类型归类词表（welfare_type_for_title 消费）。2026-10-02 批 0 提名：
+#: 此前内联在函数体内手工重复维护（与 WELFARE_STRONG 内测族双份）——提名为
+#: 模块常量后，wordlists.py 外置加载器可按名回填（specs/002 批 0-2 / ADR 0017）
+_BETA_TYPE_WORDS = (
+    "内测", "测试资格", "公测", "邀测", "灰度",
+    "抢先体验", "提前体验", "体验资格",
+    # 2026-09-30 第二轮：资格/身份族同步归内测名额
+    "白名单", "体验官", "内测员", "众测", "尝鲜",
+    "种子用户", "创始用户", "共创计划", "体验团",
+    "预览版", "抢先版", "开发者预览",
+    "beta", "early access", "waitlist",
+    "whitelist", "insider program", "insider build",
+    "canary", "dev preview", "preview program",
+    "early adopter",
+)
+_CONTEST_TYPE_WORDS = ("大赛", "竞赛", "挑战赛", "黑客松", "hackathon", "榜单")
+
+
+def welfare_type_for_title(title: str | None) -> str | None:
+    """标题 → 福利类型（内测名额/赛事/免费额度）；非福利标题返回 None。
+
+    统一三条打标路径（entity 建话题 / manual 手动通道 / purify 补标）的口径：
+    _welfare_type_candidate 管准入，本函数管归类。2026-09-30 扩：内测/公测/
+    抢先体验/beta 类归「内测名额」——此前 entity 路径把它们错打成「免费额度」
+    或整个漏打（真库 #202 千问QwenWork公测 wt=None、#918 TestFlight内测 wt=免费额度）。
+    """
+    if not _welfare_type_candidate(title):
+        return None
+    t = (title or "").lower()
+    if any(w in t for w in _BETA_TYPE_WORDS):
+        return "内测名额"
+    if any(w in t for w in _CONTEST_TYPE_WORDS):
+        return "赛事"
+    return "免费额度"
 
 
 # 课程/培训类噪声：免费「课」是大众教育，非信息差
@@ -287,6 +349,27 @@ def run_guards(ctx: ItemCtx, known: list) -> None:
         g(ctx, known)
         if ctx.drop:
             break
+
+
+# ---- 簇雪球常量（ADR 0014；值契约见 specs/001-cluster-snowball-guard/data-model.md）----
+#: 簇建话题 summary 吸收成员标题的条数上限（超出丢弃）
+SNOWBALL_MEMBER_TITLE_MAX = 8
+#: 簇建话题 summary 字符截断上限（既有行为，:500）
+SNOWBALL_SUMMARY_MAX = 500
+#: 单成员身份 token 占比告警阈值（snowball_share 超此值记 cluster_snowball_warn）
+SNOWBALL_TOP_MEMBER_SHARE = 0.60
+
+# ---- howto 噪声形态（ADR 0014 FR-005；错站率 36% 抽样实证）----
+#: 新闻导语行：「X月X日消息/电/讯」或「据悉/据报道」开头——错站样本 #232
+#: （howto=PANews 报道正文）即此形态。不匹配「3月1日起每日可领」这类活动
+#: 起始日（无 消息/电/讯 后缀，防误杀，见 tests/test_guards.py 反例组）。
+HOWTO_NEWS_LEAD_RE = re.compile(
+    r"^[^，。；]{0,10}\d{1,2}\s*月\s*\d{1,2}\s*日(?:消息|电|讯|网讯)"
+    r"|^据(?:悉|报道|了解|外媒|泰媒|韩媒|日媒|官方媒体)"
+)
+#: 引流广告词——错站样本 #664（howto=快跑AI 低价中转开票广告）。
+#: 命中即该句不配作「领取/说明」。
+HOWTO_AD_RE = re.compile(r"中转|低价|稳定不封|开票|站群|代充|卡密|独享号")
 
 
 if __name__ == "__main__":

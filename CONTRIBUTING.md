@@ -38,6 +38,14 @@ python -m unittest discover -s tests   # 277 个测试，应全绿（Python ≥3
 3. 跑一轮 `scan`，确认条目入库且过纯度闸门
 4. PR 里附：源 URL、抓取通道、首轮条目数、羊毛命中样例
 
+补充纪律（2026-09-30 ADR 0012 之后）：
+
+- **F1 试抓必做**：`python scripts/radar.py scan --source-id N --dry-run` 真抓→回滚零写入，扩源转正前必过。**新适配器里禁止出现 `conn.commit()`**，否则试抓静默失效。
+- **判断该不该加，先看独占率不看条目数**：`python scripts/radar.py sources`。条目数会把复读机排在首发者前面。
+- **体积上限 2MB**：`fetch_http` 的 `resp.read(2_000_000)`。超限的 feed 会被截断成不完整 XML 而**静默解析出 0 条**（Cloudflare changelog 7.7MB / Vercel 3.6MB 实测中招）。加入前先看响应体大小。
+- **接登记价格类数据时**：免费判据按后缀（`:free` / `-free`）不按 0 值——见 `free_registry.py` 模块头。
+- **不接的源要说清原因**：什么值得买（腾讯验证码，打码=规避反爬）、linux.do / NodeSeek 的 Discourse 端点（Cloudflare JS 挑战）、知乎 v4 API、Discord 任何 self-bot。拒绝的源要留痕，不静默丢弃。
+
 ## 提交纪律
 
 - 一个 PR 一个行为变更

@@ -293,5 +293,203 @@ class TestProvenanceUrlGate(unittest.TestCase):
             self.assertFalse(digest._is_usable_provenance_url(u))
 
 
+class TestFmtEst(unittest.TestCase):
+    """2026-09-30 真集成回归：¥ 估值渲染保留有效数字（¥0.1 不再显示成估¥0）。"""
+
+    def test_small_values_keep_precision(self):
+        self.assertEqual(digest._fmt_est(0.1), "估¥0.1")
+        self.assertEqual(digest._fmt_est(0.05), "估¥0.05")
+        self.assertEqual(digest._fmt_est(2.0), "估¥2")
+
+    def test_mid_and_large_values(self):
+        self.assertEqual(digest._fmt_est(16), "估¥16")
+        self.assertEqual(digest._fmt_est(10.5), "估¥10.5")
+        self.assertEqual(digest._fmt_est(150.0), "估¥150", "整数百位不得被剥尾零")
+        self.assertEqual(digest._fmt_est(1234.0), "估¥1234")
+
+    def test_invalid_returns_dash(self):
+        self.assertEqual(digest._fmt_est(None), "—")
+        self.assertEqual(digest._fmt_est("abc"), "—")
+
+
+class TestBetaHintRegex(unittest.TestCase):
+    """2026-09-30 内测/公测/beta 族福利证据词回归：英文 waitlist/early access
+    线报此前 0 命中（与 2026-09-25 英文羊毛断点同构），中文补 邀测/抢先体验。"""
+
+    def test_chinese_beta_words_hit(self):
+        for t in ("通义千问 Qwen3.5 开启内测申请", "DeepSeek V4 Flash公测上线",
+                  "某模型邀测资格发放", "GPT-6 抢先体验名额限时开放"):
+            self.assertTrue(digest._WELFARE_HINT_RE.search(t), t)
+
+    def test_english_beta_words_hit(self):
+        for t in ("Qwen beta waitlist is open", "Get early access to the new model",
+                  "OpenAI open beta now live", "closed beta invite-only"):
+            self.assertTrue(digest._WELFARE_HINT_RE.search(t), t)
+
+    def test_plain_news_still_misses(self):
+        for t in ("小米发布新款芯片", "某公司完成 B 轮融资"):
+            self.assertFalse(digest._WELFARE_HINT_RE.search(t), t)
+
+    def test_expanded_family_hits(self):
+        # 2026-09-30 第二轮全族：资格族 + 发放族 + 紧迫词（紧迫词只进嗅探层）
+        for t in ("Qwen 官方白名单申请开放", "智谱招募 GLM-5 体验官",
+                  "某大模型众测送 Token", "智谱空投 1000 万 Token",
+                  "百度智能云开学季赠金", "兑换码序列号发放",
+                  "免费额度先到先得", "限量礼包领取",
+                  "Claude insider program open", "xAI airdrop free credits",
+                  "freebie: Gemini gift code", "starter pack for students"):
+            self.assertTrue(digest._WELFARE_HINT_RE.search(t), t)
+
+
+class TestJudgeDeadlineSynthesis(unittest.TestCase):
+    """ADR 0013：判定器 deadline 合成 welfare_expiry（富化缺失时的唯一截止
+    来源）。回归背景：#679 智谱体验卡 2026-09-09 截止，因 welfare_expiry 空，
+    至 09-30 仍以 ⏳ 活在总榜；搜索层新条目几乎全部无富化，四要素里的截止
+    从不参与三态标注与排序。"""
+
+    TODAY = "2026-09-30"
+
+    @staticmethod
+    def _topic(judge: dict | None) -> dict:
+        t = _mk_topic(1, title="限时羊毛", created="2026-09-30T00:00:00.000000Z")
+        t["title"] = "限时羊毛送 3000 万 Tokens"
+        t["summary"] = "限量领取"
+        t["_judge"] = judge
+        t["_signal_only"] = False
+        return t
+
+    def _pool(self, judge):
+        urls = {1: "https://example.com/claim"}
+        pool, _ = digest.ledger_pool([self._topic(judge)], urls, self.TODAY)
+        return pool
+
+    def test_past_deadline_sinks(self):
+        pool = self._pool({"admit": 1, "confidence": 0.9, "reason": "羊毛",
+                           "what": "代金券", "how": "官网领取", "amount": "¥300",
+                           "deadline": "2026-09-09"})
+        self.assertEqual(pool[0]["_mark"], "💀", "过期判定截止应直接沉底")
+
+    def test_future_deadline_kept_and_filled(self):
+        pool = self._pool({"admit": 1, "confidence": 0.9, "reason": "羊毛",
+                           "what": "代金券", "how": "官网领取", "amount": "¥300",
+                           "deadline": "2026-10-07"})
+        self.assertEqual(pool[0]["_mark"], "⏳")
+        self.assertEqual(pool[0]["welfare_expiry"], "2026-10-07")
+
+    def test_hallucinated_date_never_applied(self):
+        pool = self._pool({"admit": 1, "confidence": 0.9, "reason": "羊毛",
+                           "what": "代金券", "how": "官网领取", "amount": "¥300",
+                           "deadline": "9月30日"})
+        self.assertIsNone(pool[0].get("welfare_expiry"), "非 ISO 形制的 LLM 产出不得合成")
+
+    def test_year_hallucination_corrected(self):
+        """2026-09-30 实证：判定器把「10月7日」抽成 2025-10-07，直接合成
+        会把真羊毛误杀成 💀（Claude $100/$250 赠金翻车样本）。"""
+        pool = self._pool({"admit": 1, "confidence": 0.9, "reason": "羊毛",
+                           "what": "赠金", "how": "站内领取", "amount": "$100",
+                           "deadline": "2025-10-07"})
+        self.assertEqual(pool[0].get("welfare_expiry"), "2026-10-07",
+                         "去年同月日应纠偏为今年")
+        self.assertEqual(pool[0]["_mark"], "⏳")
+
+    def test_far_past_hallucination_ignored(self):
+        pool = self._pool({"admit": 1, "confidence": 0.9, "reason": "羊毛",
+                           "what": "赠金", "how": "站内领取", "amount": "$100",
+                           "deadline": "2024-03-01"})
+        self.assertIsNone(pool[0].get("welfare_expiry"),
+                          "远 past = 幻觉日期，宁可不合成也不误杀")
+        self.assertEqual(pool[0]["_mark"], "⏳")
+
+    def test_field_expiry_not_overwritten(self):
+        pool = self._pool({"admit": 1, "confidence": 0.9, "reason": "羊毛",
+                           "what": "代金券", "how": "官网领取", "amount": "¥300",
+                           "deadline": "2026-10-07"})
+        pool[0]["welfare_expiry"] = "2026-11-01"
+        pool2, _ = digest.ledger_pool([pool[0]], {1: "https://example.com/claim"},
+                                      self.TODAY)
+        self.assertEqual(pool2[0]["welfare_expiry"], "2026-11-01", "富化真值不被判定覆盖")
+
+
+class TestMergeOfferDups(unittest.TestCase):
+    """ADR 0013 同优惠合并：厂商族+金额双一致 = 多源复读，只占一坑。
+    回归背景：2026-09-30 日报 Claude $100/$250 赠金以 #2084/#2075 两条
+    面目同列前排；豆包两项不同额度优惠则不该被误并。"""
+
+    @staticmethod
+    def _t(i, title, created="2026-09-30T01:00:00.000000Z"):
+        t = _mk_topic(i, title="w", created=created)
+        t["title"] = title
+        t["summary"] = ""
+        return t
+
+    def test_same_offer_merged(self):
+        items = [self._t(1, "Anthropic限时赠金：Claude Pro领$100、Max领$250云端编程积分"),
+                 self._t(2, "Claude Code 老用户白送 $100/$250 云端额度：10-8 前领取")]
+        kept, removed = digest.merge_offer_dups(items)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(len(removed), 1)
+        self.assertEqual(kept[0]["_merged_n"], 2)
+        self.assertEqual(removed[0]["_merged_into"], 1)
+
+    def test_different_vendors_same_amount_not_merged(self):
+        items = [self._t(1, "Claude Pro领$100 云端编程积分"),
+                 self._t(2, "Azure学生订阅 $100 额度12个月")]
+        kept, removed = digest.merge_offer_dups(items)
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(removed, [])
+
+    def test_same_vendor_different_amount_not_merged(self):
+        items = [self._t(1, "Claude Pro领$100 云端编程积分"),
+                 self._t(2, "Claude 每周免费额度重置功能开放至 10-22")]
+        kept, _ = digest.merge_offer_dups(items)
+        self.assertEqual(len(kept), 2)
+
+    def test_no_key_items_untouched(self):
+        items = [self._t(1, "某开源项目发布新版本"), self._t(2, "另一条讨论帖")]
+        kept, removed = digest.merge_offer_dups(items)
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(removed, [])
+
+
+class TestHowtoSameSource(unittest.TestCase):
+    """ADR 0014 FR-004：准入口径与渲染口径同源（量的就是显示的）。
+    事故史：渲染 `_display_howto` 已吃 judge.how（ADR 0010 四要素反哺），
+    准入 `_howto_is_real` 却只读 welfare_howto——实测同库可执行率
+    38%→55% 的系统性低估。"""
+
+    @staticmethod
+    def _t(howto=None, judge_how=None):
+        t = _mk_topic(1, title="限时羊毛", created="2026-09-30T00:00:00.000000Z")
+        t["title"] = "限时羊毛送 3000 万 Tokens"
+        t["summary"] = ""
+        t["welfare_howto"] = howto
+        t["platform_command"] = None
+        t["reference_url"] = "https://a.example.cn/act/1"
+        t["_judge"] = {"admit": 1, "how": judge_how}
+        return t
+
+    def test_judge_how_counts_as_real(self):
+        t = self._t(howto=None, judge_how="Devpost报名后到YouCam控制台输入兑换码")
+        self.assertTrue(digest._howto_is_real(t), "judge.how 实质路径应计入准入")
+
+    def test_judge_how_preferred_over_field(self):
+        # 双源并存时以渲染口径（judge.how 优先）为准——断言取的就是显示串
+        t = self._t(howto="打开活动页点领取", judge_how="打开活动页点领取第二版")
+        self.assertEqual(digest._display_howto(t), "打开活动页点领取第二版")
+        self.assertTrue(digest._howto_is_real(t))
+
+    def test_bare_url_judge_how_not_flowed(self):
+        t = self._t(howto=None, judge_how="领取链接: https://x.example.cn")
+        self.assertFalse(digest._howto_is_real(t), "换源不放水：裸链接照样判非")
+
+    def test_template_judge_how_not_flowed(self):
+        t = self._t(howto=None, judge_how="本帖使用社区公益推广，我申明并遵循社区要求")
+        self.assertFalse(digest._howto_is_real(t), "模板句照样判非（既有 _HOWTO_TEMPLATE_RE 覆盖）")
+
+    def test_no_source_at_all_rejected(self):
+        t = self._t(howto=None, judge_how=None)
+        self.assertFalse(digest._howto_is_real(t))
+
+
 if __name__ == "__main__":
     unittest.main()

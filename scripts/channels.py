@@ -44,7 +44,8 @@ CHANNEL_TAXONOMY: dict[str, str] = {
 # ---- 信号模式（捞什么形态）----
 SIGNAL_PATTERNS: dict[str, str] = {
     "launch_dividend": "新品/新版本上线 7 天内注册红利（信息差峰值窗口）",
-    "beta_recruit":    "内测 / 邀请制名额",
+    # 2026-09-30 beta 全族：白名单/体验官/众测/waitlist 都是同形态信息差（用户：千问内测不知道）
+    "beta_recruit":    "内测 / 公测 / 白名单 / 体验官 / 众测 / 邀请制名额 / waitlist",
     "free_quota":      "免费额度 / Token / API 优惠",
     "crossover":       "AI 厂商跨界福利（千问1元柠檬水等）",
     "limited_cmd":     "平台隐藏口令 / 限时优惠码",

@@ -144,19 +144,50 @@ class TestVerifyFeedback(unittest.TestCase):
         self.conn.commit()
         self.assertEqual(rent_policy.evaluate(self.conn), [])
 
-    def test_apply_pause_audits_reason(self):
-        """PAUSE 留痕携带理由（假货源可归因，审计可查）。"""
+    def test_advice_logs_reason_and_never_pauses(self):
+        """ADR 0012：rent 只写 advisory 留痕，**绝不改 source 状态**。
+
+        背景：原实现 apply_pause() 会执行 UPDATE status='PAUSED'，而它的输入
+        last_rent_paid 只在手动跑 purify.run() 时刷新，自动心跳不经过它。
+        2026-09-30 实战中它一次性 PAUSE 25 个源，其中 5 个是全库独占话题率
+        最高的源，而它们近 30 天实际产出 303–1662 条。不可逆降权重归
+        source_health（结构信号），本测试锁死这条边界。"""
         s1 = _mk_source(self.conn, "假源")
+        self.conn.execute(
+            "UPDATE t_source SET verified_ok_count=0, verified_fake_count=4,"
+            " last_rent_paid=NULL WHERE id=?", (s1,))
         self.conn.commit()
-        n = rent_policy.apply_pause(self.conn, [s1], reasons={s1: "假货源：核验 4 假 / 0 真"})
+        cands = rent_policy.evaluate(self.conn, grace_days=14)
+        self.assertEqual([c["id"] for c in cands], [s1])  # fake≥3 仍入选判据
+
+        n = rent_policy.log_advice(self.conn, cands)
         self.assertEqual(n, 1)
-        detail = self.conn.execute(
-            "SELECT detail FROM t_audit_log WHERE action='rent_pause' AND target_id=?",
-            (str(s1),),
-        ).fetchone()["detail"]
-        self.assertIn("假货源", detail)
+        row = self.conn.execute(
+            "SELECT detail FROM t_audit_log WHERE action=? AND target_id=?",
+            (rent_policy.RENT_ADVICE_ACTION, str(s1)),
+        ).fetchone()
+        self.assertIsNotNone(row, "advisory 留痕应写入 t_audit_log")
+        self.assertIn("假货源", row["detail"])
+        self.assertIn("未改状态", row["detail"])
+        # 关键断言：源状态纹丝不动
         status = self.conn.execute("SELECT status FROM t_source WHERE id=?", (s1,)).fetchone()["status"]
-        self.assertEqual(status, "PAUSED")
+        self.assertEqual(status, "ACTIVE")
+        # 且不留任何 rent_pause 痕迹
+        self.assertIsNone(self.conn.execute(
+            "SELECT 1 FROM t_audit_log WHERE action='rent_pause'").fetchone())
+
+    def test_advice_dry_run_writes_nothing(self):
+        """dry_run 只算不写：连 advisory 留痕都不落库。"""
+        s1 = _mk_source(self.conn, "假源")
+        self.conn.execute(
+            "UPDATE t_source SET verified_ok_count=0, verified_fake_count=4,"
+            " last_rent_paid=NULL WHERE id=?", (s1,))
+        self.conn.commit()
+        cands = rent_policy.evaluate(self.conn, grace_days=14)
+        self.assertEqual(rent_policy.log_advice(self.conn, cands, dry_run=True), 1)
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) c FROM t_audit_log WHERE action=?",
+            (rent_policy.RENT_ADVICE_ACTION,)).fetchone()["c"], 0)
 
 
 if __name__ == "__main__":

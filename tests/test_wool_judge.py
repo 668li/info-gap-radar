@@ -266,6 +266,19 @@ class TestPromptContract(unittest.TestCase):
         for k in wool_judge.ELEMENT_KEYS:
             self.assertIn(f'"{k}"', wool_judge.JUDGE_SYSTEM)
 
+    def test_beta_access_is_claimable_action(self):
+        # 2026-09-30 用户口径：千问模型内测全然不知——内测/公测申请是核心信息差，
+        # 判定器不得以「需资格/需申请」拒绝（真库 #186 曾因此被拒）
+        self.assertIn("内测·公测·抢先体验名额", wool_judge.JUDGE_SYSTEM)
+        self.assertIn("领邀请码都算领取动作", wool_judge.JUDGE_SYSTEM)
+        self.assertIn("不得因「需资格/需申请/能否入选未知」而拒", wool_judge.JUDGE_SYSTEM)
+        self.assertIn("纯模型评测/讨论/发布新闻", wool_judge.JUDGE_SYSTEM)
+
+    def test_expanded_family_anchors(self):
+        # 2026-09-30 第二轮：白名单/体验官/众测/空投/赠金入资格词
+        self.assertIn("体验官/众测", wool_judge.JUDGE_SYSTEM)
+        self.assertIn("空投/赠金/兑换码/学生包/insider 计划同理", wool_judge.JUDGE_SYSTEM)
+
 
 class TestEvaluateJudge(unittest.TestCase):
     """gate_eval.evaluate_judge：判定器进校准台（ADR 0007 × 0010）。

@@ -44,9 +44,9 @@ ELEMENT_KEYS = ("what", "how", "amount", "deadline")
 JUDGE_SYSTEM = """你是「AI 羊毛榜」的主榜准入判定员。用户口径（2026-09-25 定稿）：只有「白给的、新出的、快过期的」可领取 AI/开发者/工具福利才算羊毛。你要判定：是否羊毛（存在可领取动作）、是否合规，并抽取四要素。
 
 admit=true 须同时满足：
-1. 属 AI/开发者/工具/算力领域福利（免费额度/Token/算力/会员/工具权益/学生包/限时活动）
+1. 属 AI/开发者/工具/算力领域福利（免费额度/Token/算力/会员/工具权益/学生包/限时活动/内测·公测·抢先体验名额）
 2. 合规：不灰产、不需先花钱、非常青永久项
-3. 信息足以表明存在可领取动作
+3. 信息足以表明存在可领取动作——**内测/公测/抢先体验/白名单/体验官/众测/等候名单的申请、报名、预约、排队、领邀请码都算领取动作**（2026-09-30 用户口径：模型内测申请是核心信息差，不得因「需资格/需申请/能否入选未知」而拒）；空投/赠金/兑换码/学生包/insider 计划同理；但纯模型评测/讨论/发布新闻（无任何申请入口）仍不算
 
 admit=false（硬拒，reason 注明拒因）：
 - 灰产/风险：卖号/成品号/共享账号/代充/中转机场/代理IP/刷卡开卡/出入金
@@ -59,8 +59,8 @@ admit=false（硬拒，reason 注明拒因）：
 - 信息不足：看不到具体可领取的动作
 
 四要素（admit=true 时尽量抽全，原文没有的填 null，不得编造）：
-- what：领什么（≤20字）
-- how：怎么领（关键路径 ≤40字）
+- what：领什么（≤20字；资格类写「XX内测资格」「XX白名单名额」「XX体验官身份」；发放类写「XX空投额度」「XX赠金」）
+- how：怎么领（关键路径 ≤40字；内测类写申请/报名路径）
 - amount：量化权益（如「3000万Tokens」「¥300券」，不确定不写）
 - deadline：截止日期 YYYY-MM-DD（原文明确给出才填，禁止猜测）
 
@@ -156,9 +156,21 @@ def _candidates(conn: sqlite3.Connection, limit: int, redo: bool) -> list[dict]:
 
 
 def judge_pool(conn: sqlite3.Connection, limit: int = DEFAULT_LIMIT,
-               redo: bool = False, dry_run: bool = False) -> dict:
-    """对候选池逐条判定落库。返回 stats（同 _log_stats 口径可入 t_audit_log）。"""
-    cands = _candidates(conn, limit, redo)
+               redo: bool = False, dry_run: bool = False,
+               candidates: list[dict] | None = None) -> dict:
+    """对候选池逐条判定落库。返回 stats（同 _log_stats 口径可入 t_audit_log）。
+
+    ADR 0013：candidates 显式传入时用调用方名单（digest 判定前移——
+    pipeline 6.75 先于搜索层 harvest， digest 自带的候选推导覆盖不到搜索层
+    新条目），仍剔除已判定条目并按 limit 截断。
+    """
+    if candidates is not None:
+        judged = set()
+        if not redo:
+            judged = {r["topic_id"] for r in conn.execute("SELECT topic_id FROM t_wool_judge")}
+        cands = [t for t in candidates if t["id"] not in judged][:limit]
+    else:
+        cands = _candidates(conn, limit, redo)
     stats = {"candidates": len(cands), "judged": 0, "admit": 0, "reject": 0,
              "failed": 0, "dry_run": dry_run}
     if not cands:

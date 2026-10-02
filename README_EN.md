@@ -122,7 +122,9 @@ Only **publicly accessible** or **own-logged-in-account** content is fetched; al
 - [x] Four-state receipts + behavior ledger loop (2026-09-29, ADR 0009)
 - [x] Source structural death breaker (2026-09-29, ADR 0009)
 - [x] Scoring re-ruler — layered admission: LLM four-element judge takes over main-list admission, machine-verify feedback out of gold labels (2026-09-30, ADR 0010)
-- [ ] CI + fuller English docs (once content stabilizes)
+- [x] Two-tier output: daily delta report + cumulative wool board (2026-09-30, ADR 0011)
+- [x] Source-scheduling de-noising + marginal-value metric + structural expansion (2026-09-30, ADR 0012): revive path (PAUSE had **no** inverse before); rent demoted to advisory — its input timestamp was never refreshed in automation and it killed the 5 highest-novelty sources in one run, all since revived; compounding-interval bug fixed (99 sources had been starved exponentially, worst case one crawl per 5.25 years); `sources` report ranks by exclusive-topic rate instead of item count; free-model registry diff turns "is it free" from a semantic judgement into a suffix assertion)
+- [x] CI + English docs (CI live since 2026-09-26: stdlib-only unit tests + table smoke check, Python 3.10/3.12)
 
 ## 📄 License
 

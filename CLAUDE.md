@@ -9,7 +9,7 @@ AI 羊毛雷达：每天自动把全网的 AI 羊毛（免费 token/额度/限�
 ## 怎么跑
 
 ```bash
-python -m unittest discover -s tests        # 全绿是任何变更的收工底线（无 pip 依赖，当前 504 项）
+python -m unittest discover -s tests        # 全绿是任何变更的收工底线（无 pip 依赖，数量以实跑为准：2026-09-30 为 590 项）
 python scripts/radar.py pipeline            # 采集→实体化→评分→核验→判定器→act收件箱→间隔自适应→心跳
 python scripts/radar.py doctor              # 体检，CRIT 立即上报
 python scripts/radar.py digest --search     # 🐑 每日羊毛日报：只报今天出现的信息，空日诚实留白（reports/ 下）
@@ -22,6 +22,11 @@ python scripts/radar.py wool-judge          # 🧭 LLM 四要素判定器：主�
 python scripts/radar.py scan --source-id N --dry-run  # 🔍 试抓单源：真抓→回滚零写入，扩源转正前必做（ADR 0008）
 python scripts/radar.py tune-intervals      # ⏱ 间隔自适应：按 7 天产出调抓取间隔（每日一次；--dry-run 预览）
 python scripts/radar.py source-health       # ⚰️ 信源死亡熔断：零新增/连续失败/结构突变/关键词脱轨 → 降频或 PAUSE（每日一次随心跳，--dry-run 预览；ADR 0009）
+python scripts/radar.py sources             # 📊 信源价值榜：独占话题率 + 收缩精度 + Wilson 区间（只读；--active 只看活跃；ADR 0012）
+python scripts/radar.py revive --ids N...   # ♻️ 复活 PAUSED 源：清失败计数 + 间隔回默认（默认只预览，--apply 生效；ADR 0012）
+python scripts/radar.py rent                # 💰 源交租金**建议**（advisory）：只写留痕不再 PAUSE（ADR 0012；--apply 仅写 t_audit_log）
+python scripts/free_registry.py            # 🎁 免费注册表 diff：OpenRouter/Vercel网关/models.dev 新增零价模型（--dry-run 预览；ADR 0012）
+python scripts/entity.py --reopen-unlinked N  # 🔓 放回 N 条「processed=1 但零话题关联」的搁浅条目（ADR 0012 存量修复）
 python scripts/radar.py backup              # 💾 数据资产备份：主库快照+金标注+act收件箱 → 仓库外 info-gap-radar-backups/（每日一次随心跳，保留 14 天；--dry-run=backup-dry 预览）
 ```
 
@@ -37,14 +42,17 @@ python scripts/radar.py backup              # 💾 数据资产备份：主库�
 
 ## 目录
 
-`scripts/` 活模块 + browser_probe.js（浏览器通道）· `tests/` · `references/`（sources/watchlist/ontology/value_anchor 配置）· `docs/`（adr/examples/retrospective）· `reports/`（个人数据，不入库）· `.github/`（CI + issue 模板）
+`scripts/` 活模块（含 source_scout.py 信源侦察·ADR 0015：`radar.py scout --topic 领域 --keywords 词1,词2`，引擎自寻源→probe→候选入池，**只入池不自动转正**）+ browser_probe.js（浏览器通道）· `engine/`（通用信息差引擎·ADR 0016/specs/002：radar_engine 包 + profiles/wool|edu.json + prompts/，`python -m radar_engine --profile ... --demo|--did N|--governance|--eval 金标`；LLMJudgeGate 提示词外置+版本指纹；act 回执+did 锚沉底；治理 S4 信号注入化·主仓默认行为不变）· `tools/gate-eval/`（独立校准台）· `tests/` · `references/`（sources/watchlist/ontology/value_anchor 配置）· `docs/`（adr/examples/retrospective）· `reports/`（个人数据，不入库）· `.github/`（CI + issue 模板）
 
 ## 当前状态（2026-09-30）
 
-- 提交史：9523c9b 初始 → 8e67b20 act 破零 → 893ed78 gitignore → 496e39e 文档同步 → 0326c62 ADR 0007 采纳入册 → f0d488a 金标注校准台落地；f0d488a 之后两轮改动见 git log（词表修复轮 R100/P50 + 信源接入内化 ADR 0008）。本机 Mimosa 钩子对已核实误报（存量文件 SSRF/注入类）硬闸拦 agent 提交，管道提交通道（write-tree→commit-tree）可用但每次需向用户说明
+- 提交史：9523c9b 初始 → 8e67b20 act 破零 → 893ed78 gitignore → 496e39e 文档同步 → 0326c62 ADR 0007 采纳入册 → f0d488a 金标注校准台落地 → 2fea71a ADR 0008 信源接入内化 → dde94c6 ADR 0009/0010/0011 收口。**ADR 0012 改动仍在工作区未提交**（见本节末）
+- **commit/push 待用户指令**：本机 Mimosa 钩子对已核实误报（存量文件 SSRF/注入类）硬闸拦 agent 提交，管道提交通道（write-tree→commit-tree）可用但每次需向用户说明。**已知误报清单见 [docs/security-audit-2026-09-26.md](docs/security-audit-2026-09-26.md)**，其中含 `fetcher.py` 的 urlopen 区（抓取目标只来自仓库内 sources.json，非用户可控）
+- ⚠️ **改 `scripts/fetcher.py` 的 `urlopen` 汇聚区会被 Mimosa 判 SSRF 高危拦截**（2026-09-30 实测两次）。该区域已有 `is_safe_host(url)` + 协议检查防护，且历史审计已核实为误报，但**门禁不可绕过**。被拦的具体需求见 ADR 0012「已知未完成」：`fetch_http` 的 2MB body 上限（截断 Cloudflare changelog 7.7MB / Vercel 3.6MB 成 0 条）与条件 GET。要动这两处先向用户说明
 - **act 破零装置已上线**（2026-09-29）：`did N` 短命令 + 动作收件箱双通道；act≥10 条/30 天前 frontier/MAB/explore 冻结（ADR 0006，解冻权在用户）
 - **闸门校准台已上线**（2026-09-29，ADR 0007）：金标注 data/gold.jsonl × 离线重放；2026-09-30 反馈消毒清洗后 149 条（select 仅 6——历史 select 侧 71% 是机器 verify 行灌水）。词表闸真实基线 P24/R100（reports/gate_eval_2026-09-30.md）；判定器 v3 P100/R66.7/acc98.6（judge_version b0ab02e86fb4dac2，reports/gate_eval_judge_2026-09-30.md）
-- 源面：ACTIVE 123（2026-09-29 扩容 +21：国际厂商第一方页直连可达、竞赛、OpenAI/Google AI 官方博客）；rsshub.app 公共实例 403、盯梢层 JS 页 0 抽取两瓶颈待解
+- 源面：ACTIVE 118（2026-09-30 ADR 0012 后）/ 共 286 源。rsshub.app 公共实例 403 仍是死路。**盯梢层 0 抽取的根因已查明并修复**——不是 JS 墙，是 `last_crawl_at` 只在 `_store_items` 写、`page_watch` 的 baseline/unchanged 分支提前 return 绕过它，导致永远到期每 3h 重抓；ADR 0012 改为「抓到即算成功」后 9 个源恢复正常节奏
+- **信源调度已去伪信号化**（2026-09-30，ADR 0012，代码已落地未提交）：①复活通道 `revive`（此前全仓没有 PAUSE 的逆操作）②交租降级 advisory 不再 PAUSE（它的输入 `last_rent_paid` 在自动化里从不刷新，2026-09-30 一次误杀 25 源含独占率最高的 5 个，已全部复活）③修间隔复利（99 源被指数饿死，最长 5.25 年一抓）④`radar.py sources` 用独占话题率取代条目数排序 ⑤`free_registry.py` 把「是否免费」改成后缀断言。测试 590 项全绿
 - 影子筛选层观察期至 **2026-10-03** 前后拍板转正（判据口径=当日新增，材料 reports/shadow_*.md + promotion-eval；2026-09-29 起 ④ 段已知样本改读金标注 data/gold.jsonl，ADR 0007）
 - 自动化双保险：ZCode cron（不追火，已如实记录）+ Windows 计划任务 `InfoGapRadarHeartbeat` 兜底（S4U+电池可跑，09-29 注册）
 - **四态回执 + 信源死亡熔断已上线**（2026-09-29，ADR 0009）：act 收件箱行首 ✅成功/❌失败(可附原因)/🚫不适用/👀仅触达/💾收藏，行级幂等、失败原因随 reason 留痕喂校准台；信源四快信号（零新增 14 观察/21 硬死、连续失败≥3、结构指纹突变、AI 词脱轨）→ 降频×2 或 PAUSE，pipeline 6.92 挂钩。同日顺手修 tune/backup/source-health 日界守卫盲区（CN 16 点后失效，统一 CN 零点转 UTC）

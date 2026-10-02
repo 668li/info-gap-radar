@@ -72,6 +72,10 @@ TYPE_MAP = {
     "v2ex_api": "V2EX_API",
     "serp": "SERP",
     "telegram": "TELEGRAM_WEB",   # t.me/s/ 预览页（历史 bug：曾错配 HTML_LIST 致两个 TG 源失效）
+    # ADR 0012 阶段 4.3 新增三类结构化源
+    "bluesky_search": "BLUESKY_SEARCH",  # api.bsky.app searchPosts（匿名 + 服务端关键词过滤）
+    "arctic_reddit": "ARCTIC_REDDIT",    # arctic-shift Reddit 归档（免 key 无限流，支持增量）
+    "free_registry": "FREE_REGISTRY",    # 结构化价格注册表 diff（免费判据按后缀不按 0 值）
 }
 
 FREQ_INTERVAL = {

@@ -388,5 +388,15 @@ def main():
         conn.close()
 
 
+
+
+# ---- 词表外置回填（specs/002 批 1-2 / ADR 0017）：ext 缺失=no-op，malformed=fail-loud ----
+try:
+    import wordlists as _wordlists
+    _wordlists.backfill(__name__)
+except ImportError:
+    pass
+
+
 if __name__ == "__main__":
     main()

@@ -60,7 +60,11 @@ def _needs_translate(title: str) -> bool:
         return False  # 无外文，纯中文/符号/数字
     if cn == 0:
         return True  # 纯外文（英文/俄文…）
-    return cn < 0.25 * len(title)  # 中文占比过低
+    # 2026-10-01 修正：占比分母只算字母——空格/数字不稀释中文占比，
+    # 「ChatGPT Pro 200 补偿的 62500 Credits 到账了」这类中文为主的混排
+    # 标题曾被误判待翻译，白白污染自译队列。
+    alpha = foreign + cn
+    return cn < 0.25 * alpha
 
 def _translate_chunk(key: str, texts: list, timeout: int = 60) -> dict:
     """翻译单个小批次（≤CHUNK 条），返回 {src: 简体中文}。失败返回空 dict。"""
@@ -226,13 +230,9 @@ def _parse_extra(extra: str | None) -> tuple:
 
 
 def _welfare_type_for_title(title: str) -> str:
-    """依据标题把福利话题归类为既有类型体系（与 entity/score 语义一致）。"""
-    t = title or ""
-    if any(w in t for w in ("内测", "测试资格", "beta", "Beta", "灰度", "抢先体验", "体验资格")):
-        return "内测名额"
-    if any(w in t for w in ("大赛", "竞赛", "挑战赛", "黑客松", "hackathon", "Hackathon", "榜单")):
-        return "赛事"
-    return "免费额度"
+    """依据标题归类福利类型（兼容别名）：归类逻辑统一在 guards.welfare_type_for_title
+    （2026-09-30 起三路径同尺，内测/公测/beta 族归「内测名额」）。"""
+    return guards.welfare_type_for_title(title) or "免费额度"
 
 
 def tag_welfare_topics(conn, source_id: int = 750, default_type: str = "免费额度") -> int:

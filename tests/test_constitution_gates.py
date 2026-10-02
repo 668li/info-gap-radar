@@ -358,6 +358,51 @@ class ChannelCoverageAudit(_TempDbCase):
         self.assertEqual(cov["level"], doctor.OK)
 
 
+class SearchLayerAudit(_TempDbCase):
+    """2026-09-30 真集成回归：搜索层执行从文字契约变 doctor 可审计硬闸门。
+
+    口径约束：执行类审计可 WARN（同反馈闭环），不许 CRIT（宪法闸：产出/执行
+    缺失不是 CRIT 级事故）；空库双零 = WARN（还没人搜过是事实）。
+    """
+
+    def test_empty_db_warn(self):
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        audit = next(c for c in checks if c["name"] == "搜索层执行")
+        self.assertEqual(audit["level"], doctor.WARN)
+        self.assertIn("搜索层未执行", audit["msg"])
+
+    def test_recent_activity_ok(self):
+        now = datetime.now(timezone.utc)
+        self.conn.execute(
+            "INSERT INTO t_frontier_hypothesis (profile_id, kind, text, origin, status,"
+            " attempts, last_run, created_at) VALUES (?, 'query', '测试假设', 'cross',"
+            " 'pending', 1, ?, ?)",
+            (PROFILE_DEFAULT, _utc_iso(now - timedelta(hours=2)), _utc_iso(now)))
+        self.conn.execute(
+            "INSERT INTO t_topic (profile_id, title, discovery_channel, created_at)"
+            " VALUES (?, '测试羊毛', 'ai_search', ?)",
+            (PROFILE_DEFAULT, _utc_iso(now - timedelta(hours=3))))
+        self.conn.commit()
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        audit = next(c for c in checks if c["name"] == "搜索层执行")
+        self.assertEqual(audit["level"], doctor.OK)
+        self.assertIn("frontier 回填 1 次", audit["msg"])
+        self.assertIn("ai_search 产出 1 条", audit["msg"])
+
+    def test_stale_activity_still_warn(self):
+        # 24h 窗口外的活动不算执行（防旧账充数）
+        self.conn.execute(
+            "INSERT INTO t_frontier_hypothesis (profile_id, kind, text, origin, status,"
+            " attempts, last_run, created_at) VALUES (?, 'query', '旧假设', 'cross',"
+            " 'pending', 1, ?, ?)",
+            (PROFILE_DEFAULT, _utc_iso(datetime.now(timezone.utc) - timedelta(hours=30)),
+             _utc_iso(datetime.now(timezone.utc) - timedelta(hours=30))))
+        self.conn.commit()
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        audit = next(c for c in checks if c["name"] == "搜索层执行")
+        self.assertEqual(audit["level"], doctor.WARN)
+
+
 class GithubSearchAdapter(unittest.TestCase):
     def test_parse_github_search(self):
         import fetcher, json as _json

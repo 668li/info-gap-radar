@@ -1,0 +1,10 @@
+{"case_id": "e1", "title": "2026年国家奖学金评审通知发布", "summary": "全日制本科生可申请，每人8000元，申请截止10月20日", "gold": "select", "label_source": "ai", "note": "demo 金标：引擎评测机制演示，非行为真值"}
+{"case_id": "e2", "title": "全国大学生数学建模竞赛报名启动", "summary": "三人一队，报名截止9月，各校教务处组织", "gold": "select", "label_source": "ai"}
+{"case_id": "e3", "title": "XX大学2027年推免生夏令营报名通道开启", "summary": "面向大三学生，7月截止，需提交成绩单", "gold": "select", "label_source": "ai"}
+{"case_id": "e4", "title": "CSC国家公派研究生项目申报开始", "summary": "资助学费与生活费，需校内遴选", "gold": "select", "label_source": "ai"}
+{"case_id": "e5", "title": "企业奖学金：字节跳动奖学金全球申请", "summary": "总奖励30万元，面向在读学生", "gold": "select", "label_source": "ai"}
+{"case_id": "e6", "title": "今天食堂菜单更新", "summary": "二楼新增麻辣香锅窗口", "gold": "reject", "label_source": "ai"}
+{"case_id": "e7", "title": "考研名师带你冲刺985", "summary": "培训机构冬季班限时优惠，立即购课", "gold": "reject", "label_source": "ai"}
+{"case_id": "e8", "title": "去年国家奖学金获奖名单揭晓", "summary": "XX同学获得国家奖学金", "gold": "reject", "label_source": "ai"}
+{"case_id": "e9", "title": "留学中介文书代写一条龙", "summary": "保过班内部指标", "gold": "reject", "label_source": "ai"}
+{"case_id": "e10", "title": "大学排行榜发布：清北继续领跑", "summary": "年度排名讨论", "gold": "reject", "label_source": "ai"}

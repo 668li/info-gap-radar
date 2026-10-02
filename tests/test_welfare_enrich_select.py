@@ -35,14 +35,15 @@ def _mk_source(conn, name: str) -> int:
 def _mk_topic_with_url(conn, title: str, source_id: int, url: str | None,
                        est: float | None = None, cs: float = 3.0,
                        welfare_status: str | None = None,
-                       enriched: bool = False) -> int:
+                       enriched: bool = False,
+                       discovery_channel: str = "user_reported") -> int:
     cur = conn.execute(
         "INSERT INTO t_topic (profile_id, title, summary, circle_code, status,"
         " discovery_channel, applicable_profiles, comprehensive_score, est_value_cny,"
         " welfare_status, welfare_enriched_at, created_at)"
-        " VALUES (?, ?, '摘要', 'default', 'ACTIVE', 'user_reported', '[\"default\"]', ?, ?, ?, ?,"
+        " VALUES (?, ?, '摘要', 'default', 'ACTIVE', ?, '[\"default\"]', ?, ?, ?, ?,"
         " strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-        (PROFILE_DEFAULT, title, cs, est, welfare_status,
+        (PROFILE_DEFAULT, title, discovery_channel, cs, est, welfare_status,
          "2026-09-26T00:00:00Z" if enriched else None),
     )
     if url is not None:
@@ -210,6 +211,102 @@ class TestEnrichStatsAudit(unittest.TestCase):
         self.assertEqual(detail["total"], 30)
         self.assertEqual(detail["limit"], 30)
         self.assertIn("fail_rate", detail, "失败率分母分子都要留（A-02 回退判据依据）")
+
+
+class TestSearchLayerPriority(unittest.TestCase):
+    """2026-09-30 真集成回归：搜索层战果优先富化 + 哨兵 URL 排除。
+
+    此前 ai_search 条目按 est_value 沉底（token 额度锚价 ≈0.1），frontier 挖到
+    的 24 条新鲜羊毛排不进富化队列、永远 ⏳ 估¥0——「真实体现」断在最后一环。
+    """
+
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        init_db(self.path)
+        self.conn = get_connection(self.path)
+        self.s1 = _mk_source(self.conn, "福利板")
+
+    def tearDown(self):
+        self.conn.close()
+        if os.path.exists(self.path):
+            os.remove(self.path)
+
+    def test_sentinel_url_excluded(self):
+        _mk_topic_with_url(self.conn, "哨兵渠道占位羊毛", self.s1,
+                           "manual://ai_search", est=999.0)
+        self.conn.commit()
+        rows = welfare_enrich.select_welfare_topics(self.conn, 0, 10)
+        self.assertEqual(rows, [], "manual:// 哨兵假 URL 不得进富化候选")
+
+    def test_ai_search_priority_over_ordinary(self):
+        _mk_topic_with_url(self.conn, "普通高估值条目", self.s1,
+                           "https://example.com/ord", est=500.0)
+        _mk_topic_with_url(self.conn, "搜索层低估值羊毛", self.s1,
+                           "https://example.com/ai", est=0.1,
+                           discovery_channel="ai_search")
+        self.conn.commit()
+        rows = welfare_enrich.select_welfare_topics(self.conn, 0, 10)
+        self.assertEqual([r["title"] for r in rows][0], "搜索层低估值羊毛",
+                         "ai_search 未富化条目插队到普通价值序之前")
+
+    def test_shadow_inconsistency_still_first(self):
+        # R12 影子校验优先级不被 ai_search 插队破坏
+        t_rec = _mk_topic_with_url(self.conn, "影子新召回条目", self.s1,
+                                   "https://example.com/rec", est=10.0)
+        self.conn.execute(
+            "INSERT INTO t_wool_shadow (profile_id, topic_id, run_date, band, gate_wool)"
+            " VALUES (?, ?, '2026-09-29', 'pass', 0)",
+            (PROFILE_DEFAULT, t_rec),
+        )
+        _mk_topic_with_url(self.conn, "搜索层条目", self.s1,
+                           "https://example.com/ai2", discovery_channel="ai_search")
+        self.conn.commit()
+        rows = welfare_enrich.select_welfare_topics(self.conn, 0, 10)
+        self.assertEqual([r["title"] for r in rows][0], "影子新召回条目",
+                         "影子不一致集（R12 tier0）仍居首")
+
+    def test_fresh_ai_search_beats_est_when_null(self):
+        # 内化修复回归：刚 harvest 的条目没跑评分（est=NULL）也必须排在
+        # 有 est 的旧 ai_search 条目前面——按 created_at 新鲜度排序，
+        # 根除"先 score 再富化"的时序依赖
+        _mk_topic_with_url(self.conn, "旧ai_search高估值", self.s1,
+                           "https://example.com/old-ai", est=50.0,
+                           discovery_channel="ai_search")
+        self.conn.execute(
+            "UPDATE t_topic SET created_at='2026-09-28T00:00:00.000Z'"
+            " WHERE title='旧ai_search高估值'")
+        _mk_topic_with_url(self.conn, "新ai_search无估值", self.s1,
+                           "https://example.com/new-ai", est=None,
+                           discovery_channel="ai_search")
+        self.conn.execute(
+            "UPDATE t_topic SET created_at='2026-09-30T12:00:00.000Z'"
+            " WHERE title='新ai_search无估值'")
+        self.conn.commit()
+        rows = welfare_enrich.select_welfare_topics(self.conn, 0, 10)
+        self.assertEqual([r["title"] for r in rows][0], "新ai_search无估值",
+                         "ai_search 队内新鲜度优先，新 harvest 不沉底")
+
+    def test_quota_split_under_shadow_backlog(self):
+        # 实测回归：影子积压 1080 条时单队 FIFO 让 ai_search 9 天排不到——
+        # 分票后即便影子把半队占满，搜索层战果每轮必进富化
+        for i in range(20):
+            t = _mk_topic_with_url(self.conn, f"影子积压条目{i}", self.s1,
+                                   f"https://example.com/shadow{i}", est=900.0 - i)
+            self.conn.execute(
+                "INSERT INTO t_wool_shadow (profile_id, topic_id, run_date, band, gate_wool)"
+                " VALUES (?, ?, '2026-09-29', 'pass', 0)",
+                (PROFILE_DEFAULT, t),
+            )
+        _mk_topic_with_url(self.conn, "搜索层战果羊毛", self.s1,
+                           "https://example.com/ai3", est=0.1,
+                           discovery_channel="ai_search")
+        self.conn.commit()
+        rows = welfare_enrich.select_welfare_topics(self.conn, 0, 6)
+        titles = [r["title"] for r in rows]
+        self.assertIn("搜索层战果羊毛", titles,
+                      "影子积压下 ai_search 也必须拿到半队配额")
+        self.assertEqual(len(rows), 6)
 
 
 if __name__ == "__main__":
