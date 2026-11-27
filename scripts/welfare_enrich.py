@@ -1017,8 +1017,12 @@ def apply_verification(conn, topic_id: int, observed: dict | None,
     if feedback_val and feed_flywheel:
         import feedback_engine
         try:
-            fb_result = feedback_engine.apply_feedback(conn, topic_id, feedback_val,
-                                                       reason=f"verify: {note or ''}")
+            # actor='agent'：这是机器实抓核验、不是用户认可。此前与用户真反馈同写
+            # 'user'，让「反馈闭环」检查被自评噪声掩盖（ADR 0020 缺陷二）。
+            fb_result = feedback_engine.apply_feedback(
+                conn, topic_id, feedback_val,
+                reason=f"verify: {note or ''}", actor=feedback_engine.ACTOR_AGENT,
+            )
         except ValueError:
             fb_result = None
 

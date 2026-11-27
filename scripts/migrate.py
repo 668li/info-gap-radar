@@ -76,6 +76,7 @@ TYPE_MAP = {
     "bluesky_search": "BLUESKY_SEARCH",  # api.bsky.app searchPosts（匿名 + 服务端关键词过滤）
     "arctic_reddit": "ARCTIC_REDDIT",    # arctic-shift Reddit 归档（免 key 无限流，支持增量）
     "free_registry": "FREE_REGISTRY",    # 结构化价格注册表 diff（免费判据按后缀不按 0 值）
+    "nav_directory": "NAV_DIRECTORY",    # 导航站目录页（ADR 0018 导航即信源：目录→候选池）
 }
 
 FREQ_INTERVAL = {

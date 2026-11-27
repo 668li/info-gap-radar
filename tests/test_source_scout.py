@@ -241,11 +241,21 @@ class TestExtractDomains(ScoutTestBase):
         self.assertEqual(ss.extract_domains(
             hits, {"known.org"}, self.KWS), [])
 
-    def test_explicit_empty_skip_overrides_blacklist(self):
+    def test_explicit_skip_is_additive_blacklist_always_on(self):
+        # 2026-10-06 域级 kill-list 统一（日报质量轮 P1-1）：skip_domains 从
+        # 「显式传入即整表替换（可绕过黑名单）」改为**叠加**语义——黑名单注册域
+        # 匹配永远生效，id=1500（chatgpt.yxflow.xyz 子域绕过）类事故在提取层
+        # 不再有旁路。调用方自定义 skip 只会更严不会更松。
         cands = ss.extract_domains(
             [{"url": "https://google.com/x", "title": "奖学金", "snippet": ""}],
             set(), self.KWS, skip_domains=set())
-        self.assertEqual([c["domain"] for c in cands], ["google.com"])
+        self.assertEqual([c["domain"] for c in cands], [])
+
+    def test_explicit_skip_still_filters_custom_domains(self):
+        cands = ss.extract_domains(
+            [{"url": "https://custom-noise.example/x", "title": "奖学金", "snippet": ""}],
+            set(), self.KWS, skip_domains={"custom-noise.example"})
+        self.assertEqual([c["domain"] for c in cands], [])
 
 
 FEED_XML = """<?xml version="1.0"?>
@@ -272,10 +282,13 @@ class TestProbeDomain(unittest.TestCase):
         self.assertIn("国家奖学金申请即将截止", p["sample"][0])
 
     def test_no_feed_is_structured_error(self):
-        with mock.patch.object(ss.discovery, "probe_feed", lambda d: (None, None)):
+        # ADR 0018 后 no_feed 分支会抓首页做目录页探测——mock _http_text 保零网络
+        with mock.patch.object(ss.discovery, "probe_feed", lambda d: (None, None)), \
+             mock.patch.object(ss, "_http_text", lambda u: None):
             p = ss._probe_domain("x.org", ["奖学金"])
         self.assertEqual(p["error"], "no_feed")
         self.assertIsNone(p["relevance"])
+        self.assertNotIn("directory_page", p)
 
 
 class TestUpsertCandidate(ScoutTestBase):

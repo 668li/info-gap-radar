@@ -303,13 +303,20 @@ def extract_domains(hits: list[dict], existing_regs: set[str],
 
     剔除三重：SCOUT_NOISE_RE 噪声域 / discovery.AD_BLACKLIST / 已登记注册域；
     注册域归并去重（chat.x.com 与 www.x.com 一个候选）。
+
+    2026-10-06 日报质量轮：黑名单判定从「精确 d in skip」升级为
+    discovery.in_ad_blacklist（注册域匹配，子域同罪）——chatgpt.yxflow.xyz
+    曾以子域形态绕过 {"yxflow.xyz"} 精确集经本函数入池（id=1500 事故在
+    record_candidate 侧已修，本函数是 scout 自有 upsert_candidate 直写路的
+    唯一前置闸，同款洞必须同款堵）。caller 传入的 skip_domains 仍叠加生效。
     """
-    skip = discovery.AD_BLACKLIST if skip_domains is None else skip_domains
+    skip = set(skip_domains) if skip_domains is not None else set()
     kws = [k.lower() for k in keywords if k.strip()]
     agg: dict[str, dict] = {}
     for h in hits:
         d = canonical_domain(h.get("url") or "")
-        if not d or d in skip or SCOUT_NOISE_RE.search(d):
+        if (not d or d in skip or discovery.in_ad_blacklist(d)
+                or SCOUT_NOISE_RE.search(d)):
             continue
         reg = registrable_domain(d)
         if not reg or reg in existing_regs:
@@ -360,6 +367,16 @@ def _probe_domain(domain: str, keywords: list[str]) -> dict:
         return out
     if not feed_url:
         out["error"] = "no_feed"
+        # ADR 0018 目录页探测钩子：无 feed 的域名可能是导航目录站（「元信源」
+        # ——发现器的发现器）。跨域优惠域名数≥20 且命中羊毛语境 → 标记
+        # directory_page，交 run_scout 决定是否批量入池（元信源注册仍留人工）。
+        import nav_directory as _nd
+        home = f"https://{domain}/"
+        html = _http_text(home)
+        if html:
+            hit = _nd.detect_directory_page(html, home)
+            if hit:
+                out["directory_page"] = hit
         return out
     out["feed_url"], out["source_type"] = feed_url, st
     text = _http_text(feed_url)
@@ -434,7 +451,15 @@ def _evidence(hit: dict) -> dict:
 
 def upsert_candidate(conn, domain: str, hit: dict, keywords: list[str],
                      kw_hits: int = 0) -> bool:
-    """写候选（幂等）。返回 True=首次入池。signal_hits=领域词聚合命中数。"""
+    """写候选（幂等）。返回 True=首次入池。signal_hits=领域词聚合命中数。
+
+    2026-10-06：本函数是 scout 直写 t_source_candidate 的路径（不经
+    discovery.record_candidate 的黑名单闸），故在写入口补同一道
+    in_ad_blacklist（注册域匹配）——提取层过滤（extract_domains）与写入层
+    守卫双保险，任何新调用点都绕不过黑名单。
+    """
+    if discovery.in_ad_blacklist(domain):
+        return False
     now = _NOW()
     row = conn.execute(
         "SELECT id, origin FROM t_source_candidate WHERE domain=?", (domain,)).fetchone()
@@ -464,7 +489,14 @@ def save_probe(conn, domain: str, probe: dict) -> None:
         return
     ev = {"probe": {k: probe.get(k) for k in
                     ("feed_url", "source_type", "relevance", "freshness_days",
-                     "sample", "error")}, "at": _NOW()}
+                     "sample", "error")},
+          "at": _NOW()}
+    if probe.get("directory_page"):
+        # 目录页证据入链（只存判定摘要，不存 offer_links 全量防膨胀）
+        dp = probe["directory_page"]
+        ev["directory_page"] = {"external_domains": dp.get("external_domains"),
+                                "entries": dp.get("entries"),
+                                "sample": dp.get("sample")}
     new_name = row["name"]
     if probe.get("feed_url") and (not new_name or new_name == domain):
         new_name = ((probe.get("sample") or [domain])[0] or domain)[:60]
@@ -521,11 +553,22 @@ def run_scout(topic: str, keywords: list[str], conn=None,
 
     # ④ probe（按候选自身的聚合证据排序——不依赖 DB，干跑同样正确花预算）
     if do_probe:
+        report["directory_pages_found"] = 0
+        report["directory_pool_new"] = 0
         for c in cands[:probe_limit]:
             p = _probe_domain(c["domain"], keywords)
             report["probed"].append(p)
             if p.get("feed_url"):
                 report["feeds_found"] += 1
+            dp = p.get("directory_page")
+            if dp:
+                # ADR 0018：probe 遇导航目录页 → 目录外链批量入候选池
+                #（元信源本身仍只提示不自动注册——ADR 0015 只入池不转正不动）
+                report["directory_pages_found"] += 1
+                if write:
+                    report["directory_pool_new"] += discovery.record_candidate_batch(
+                        conn, dp.get("offer_links") or [],
+                        origin={"via": "scout_directory_page", "domain": c["domain"]})
             if write:
                 save_probe(conn, c["domain"], p)
         if write:
@@ -556,8 +599,9 @@ def render_report(r: dict) -> str:
                                    p.get("relevance") or 0), reverse=True)
     for p in probed[:15]:
         tail = (p.get("sample") or [p.get("error") or ""])[0][:42]
+        feed_cell = "✅" if p.get("feed_url") else ("🧭目录页" if p.get("directory_page") else "—")
         lines.append(
-            f"| {p['domain']} | {'✅' if p.get('feed_url') else '—'}"
+            f"| {p['domain']} | {feed_cell}"
             f" | {p.get('source_type') or '—'}"
             f" | {p.get('relevance') if p.get('relevance') is not None else '—'}"
             f" | {p.get('freshness_days') if p.get('freshness_days') is not None else '—'}"

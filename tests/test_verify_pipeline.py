@@ -19,7 +19,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -38,10 +38,28 @@ def _conn():
     return db.get_connection(path), path
 
 
+def _iso(dt):
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+#: fixture 时间戳必须**相对当下**，不能写死绝对日期。
+#: 2026-10-05 实测教训：本文件 fixture 曾写死 `last_verified_at="2026-09-28T02:00:00Z"`，
+#: 而核验新鲜窗是 `welfare_enrich.VERIFY_FRESH_DAYS = 7` 天。跨过 2026-10-05 02:00 UTC
+#: 之后该条目滑出窗外，"窗内已核验跳过"断言必然变红——**写死日期的测试是定时炸弹，
+#: 它会在没人改任何代码的那天突然失败**（那次它就跨了 13 小时就爆）。
+#:
+#: 注意区分：下面这个模块级 NOW 只服务于**走真实时钟**的用例（run_verification
+#: 内部取 datetime.now）。`TestVerifiedSortWeight` 有自己注入的 NOW 且把 now= 传进
+#: `_ledger_sort_key`，那类用例不受墙钟影响——但**方法内写 NOW 会解析到模块级这个**，
+#: 类属性不在作用域里（2026-10-05 批量替换时踩过），必须写 `self.NOW`。
+NOW = datetime.now(timezone.utc)
+
+
 def _insert_topic(conn, title="Kimi 免费额度限时领取", welfare_status="可领",
-                  created_at="2026-09-28T01:00:00.000000Z", last_verified_at=None,
+                  created_at=None, last_verified_at=None,
                   welfare_howto=None):
     """榜单池必收的最小 A 层话题（ai_vendor_welfare_type 触发 has_fields）。"""
+    created_at = created_at or _iso(NOW - timedelta(days=1))
     cur = conn.execute(
         "INSERT INTO t_topic (profile_id, title, summary, circle_code, status,"
         " discovery_channel, applicable_profiles, ai_vendor_welfare_type,"
@@ -94,18 +112,18 @@ class TestRunVerification(unittest.TestCase):
                                                    quota=quota, dry_run=dry_run)
 
     def test_selection_topn_and_fresh_skip(self):
-        t1 = _insert_topic(self.conn, created_at="2026-09-28T01:00:00.000000Z")
-        t2 = _insert_topic(self.conn, created_at="2026-09-27T01:00:00.000000Z")
+        t1 = _insert_topic(self.conn, created_at=_iso(NOW - timedelta(days=1)))
+        t2 = _insert_topic(self.conn, created_at=_iso(NOW - timedelta(days=2)))
         # 核验新鲜窗内（刚核验过）→ 跳过，不重复消耗抓取
-        t3 = _insert_topic(self.conn, created_at="2026-09-26T01:00:00.000000Z",
-                           last_verified_at="2026-09-28T02:00:00Z")
+        t3 = _insert_topic(self.conn, created_at=_iso(NOW - timedelta(days=3)),
+                           last_verified_at=_iso(NOW - timedelta(hours=1)))
         res = self._run(topn=10, bodies={})
         s = res["stats"]
         self.assertEqual(s["selected"], 2, "窗内已核验跳过，只选未核验 2 条")
         self.assertEqual(s["skipped_fresh"], 1)
         self.assertEqual(s["verified"], 2)
         v3 = _row(self.conn, t3)["last_verified_at"]
-        self.assertEqual(v3, "2026-09-28T02:00:00Z", "跳过条目真值锚不被改写")
+        self.assertEqual(v3, _iso(NOW - timedelta(hours=1)), "跳过条目真值锚不被改写")
         for tid in (t1, t2):
             self.assertIsNotNone(_row(self.conn, tid)["last_verified_at"])
 
@@ -231,13 +249,13 @@ class TestLedgerAliveTop(unittest.TestCase):
 
     def test_alive_top_pool_and_order(self):
         t_new = _insert_topic(self.conn, title="Kimi 免费额度限时领取",
-                              created_at="2026-09-28T01:00:00.000000Z")
+                              created_at=_iso(NOW - timedelta(days=1)))
         t_old = _insert_topic(self.conn, title="豆包免费算力限时开放",
                               welfare_status=None,
-                              created_at="2026-09-27T01:00:00.000000Z")
+                              created_at=_iso(NOW - timedelta(days=2)))
         t_dead = _insert_topic(self.conn, title="通义千问红包限时领取",
                                welfare_status="已失效",
-                               created_at="2026-09-26T01:00:00.000000Z")
+                               created_at=_iso(NOW - timedelta(days=3)))
         alive = digest.ledger_alive_top(self.conn)
         ids = [t["id"] for t in alive]
         self.assertNotIn(t_dead, ids, "💀 已失效不进核验选取")
@@ -263,14 +281,14 @@ class TestVerifiedSortWeight(unittest.TestCase):
         return sorted(items, key=lambda t: digest._ledger_sort_key(t, now=self.NOW))
 
     def test_fresh_verified_beats_unverified(self):
-        v = self._t(last_verified_at="2026-09-28T02:00:00Z")
+        v = self._t(last_verified_at=_iso(self.NOW - timedelta(hours=1)))
         u = self._t()
         ranked = self._rank(u, v)
         self.assertIs(ranked[0], v, "已核验且新鲜优先于未核验")
 
     def test_order_fresh_then_stale_then_none(self):
-        fresh = self._t(last_verified_at="2026-09-28T02:00:00Z")
-        stale = self._t(last_verified_at="2026-09-01T02:00:00Z")
+        fresh = self._t(last_verified_at=_iso(self.NOW - timedelta(hours=1)))
+        stale = self._t(last_verified_at=_iso(self.NOW - timedelta(days=27)))
         none = self._t()
         ranked = self._rank(none, stale, fresh)
         self.assertIs(ranked[0], fresh)
@@ -278,13 +296,13 @@ class TestVerifiedSortWeight(unittest.TestCase):
         self.assertIs(ranked[2], none)
 
     def test_newer_verification_first_among_fresh(self):
-        v_new = self._t(last_verified_at="2026-09-28T02:00:00Z")
+        v_new = self._t(last_verified_at=_iso(self.NOW - timedelta(hours=1)))
         v_old = self._t(last_verified_at="2026-09-27T02:00:00Z")
         ranked = self._rank(v_old, v_new)
         self.assertIs(ranked[0], v_new, "同级内核验越新越前")
 
     def test_tier_still_leads_verified(self):
-        b_fresh = self._t(_tier="B", last_verified_at="2026-09-28T02:00:00Z")
+        b_fresh = self._t(_tier="B", last_verified_at=_iso(self.NOW - timedelta(hours=1)))
         a_none = self._t(_tier="A")
         ranked = self._rank(b_fresh, a_none)
         self.assertIs(ranked[0], a_none, "源层级仍是第一键（权重在源层级之后）")

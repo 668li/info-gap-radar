@@ -36,6 +36,7 @@ from pathlib import Path
 import guards
 import digest
 import feedback_engine
+import llm_providers
 from db import PROFILE_DEFAULT
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -534,21 +535,32 @@ def evaluate_judge(conn) -> dict:
     sel = [r for r in judged if r["gold"] == "select"]
     rej = [r for r in judged if r["gold"] == "reject"]
 
-    def _work(rec: dict) -> tuple[dict, bool | None]:
+    def _work(rec: dict) -> tuple[dict, bool | None, str]:
         try:
             v = wool_judge.judge_one(_judge_user_text(rec))
-            return rec, bool(v["admit"])
-        except Exception:
-            return rec, None   # API 抖动：不计指标，下方如实计数
+            return rec, bool(v["admit"]), ""
+        except Exception as e:
+            # 失败原因必须留痕（2026-10-05 修）：此前 `except Exception: return rec, None`
+            # 把异常整个吞掉，报告只写「API 失败 N 条」。拿到报告的人无从判断是限流、
+            # 超时、格式不合法还是端点问题，于是这批样本被静默排除出指标——而剩下的
+            # 少量样本照样算出漂亮的 P/R（n=1 正例也能得 P100）。**假绿比报错更贵。**
+            return rec, None, f"{type(e).__name__}: {str(e)[:180]}"
 
-    results: list[tuple[dict, bool | None]] = []
+    results: list[tuple[dict, bool | None, str]] = []
     with ThreadPoolExecutor(max_workers=4) as ex:
         futs = [ex.submit(_work, rec) for rec in judged]
         for f in as_completed(futs):
             results.append(f.result())
     results.sort(key=lambda p: str(p[0].get("case_id") or ""))
-    n_err = sum(1 for _, a in results if a is None)
-    scored = [(rec, a) for rec, a in results if a is not None]
+    err_reasons: dict[str, int] = {}
+    for _, a, msg in results:
+        if a is None:
+            err_reasons[msg] = err_reasons.get(msg, 0) + 1
+    n_err = sum(1 for _, a, _ in results if a is None)
+    scored = [(rec, a) for rec, a, _ in results if a is not None]
+    #: 样本被失败吃掉太多 → 指标不可当结论用（必须显式告警，别让人拿 P100 去汇报）
+    thin_sample = n_err > 0 and (len(sel) - sum(
+        1 for rec, a in scored if rec["gold"] == "select")) > 0 and len(scored) < len(judged) / 2
 
     tp = sum(1 for rec, a in scored if rec["gold"] == "select" and a)
     fn_pairs = [(rec,) for rec, a in scored if rec["gold"] == "select" and not a]
@@ -577,7 +589,7 @@ def evaluate_judge(conn) -> dict:
         f"# 判定器校准报告 · {today}",
         "",
         f"- judge_version=`{version}`（提示词 sha256 前 16 位，一改自动变，跨版本不可直接比）",
-        f"- 模型：{wool_judge.JUDGE_MODEL} · temperature=0 · 输入=标题+来源+补充（金标最差信息面）",
+        f"- 模型：{llm_providers.active_summary()} · temperature=0 · 输入=标题+来源+补充（金标最差信息面）",
         f"- 金标注：{GOLD_PATH} · 解析 {lstats['loaded']} 行；判定 {len(scored)} 条"
         f"（select {len(sel)} + reject {len(rej)}）· API 失败 {n_err} 条不计指标；"
         f"either（两可）{len(either)} 条不计入",
@@ -587,6 +599,16 @@ def evaluate_judge(conn) -> dict:
         f"- precision **{_fmt_ratio(precision)}**（正确收 {tp} / 误放 {len(fp_pairs)}）",
         f"- recall **{_fmt_ratio(recall)}**（正确收 {tp} / 漏收 {len(fn_pairs)}）",
         f"- accuracy **{_fmt_ratio(accuracy)}**",
+    ]
+    if thin_sample:
+        lines += [
+            "",
+            f"> ⚠️ **本次指标不可当结论用**：{n_err}/{len(judged)} 条调用失败，"
+            f"实际参与计分仅 {len(scored)} 条，select 正例只剩 "
+            f"{sum(1 for rec, a in scored if rec['gold'] == 'select')} 条可判。"
+            "样本被失败吃掉一半以上时，P/R 只描述幸存者——先修下面的失败原因再重跑。",
+        ]
+    lines += [
         "",
         "## 分血统（ai 弱标注数字不得与行为真值混读）", "",
         "| label_source | n | 正确收 | 漏收 | 正确拒 | 误放 |", "|---|---|---|---|---|---|",
@@ -605,6 +627,11 @@ def evaluate_judge(conn) -> dict:
     lines += ["", f"## either（两可，不计指标）共 {len(either)} 条", ""]
     for rec in either:
         lines.append(f"- {rec.get('case_id') or '?'} {str(rec['title'])[:60]}")
+    if err_reasons:
+        lines += ["", f"## API 失败原因分布（{n_err} 条，按 message 归并）", "",
+                  "| 次数 | 原因 |", "|---|---|"]
+        for msg, cnt in sorted(err_reasons.items(), key=lambda kv: -kv[1])[:15]:
+            lines.append(f"| {cnt} | {msg.replace('|', '/')} |")
     lines.append("")
     out_path.write_text("\n".join(lines), encoding="utf-8")
 
@@ -616,6 +643,8 @@ def evaluate_judge(conn) -> dict:
         "recall": round(recall, 4) if recall is not None else None,
         "accuracy": round(accuracy, 4) if accuracy is not None else None,
         "fn": len(fn_pairs), "fp": len(fp_pairs),
+        "thin_sample": bool(thin_sample),
+        "api_err_reasons": err_reasons,
         "by_label_source": {s: dict(d) for s, d in by_src.items()},
     }
     conn.execute(

@@ -45,9 +45,8 @@ except Exception:  # pragma: no cover
 # 评分所需的信号词表 / 来源权重 / 已知惩罚 已统一迁移至 score_core.py（L1 单点真相）。
 # 此处不再重复定义，purify 通过 score_item() 调用。
 
-# ---------------- 海外源自动翻译（DeepSeek，复用用户 $DEEPSEEK_API_KEY） ----------------
-#: 翻译 API 固定端点（模块常量，非用户可控；SSRF 静态审计锚点 2026-09-26）
-DEEPSEEK_API_URL = "https://api.deepseek.com/v1/chat/completions"
+# ---------------- 海外源自动翻译（llm_providers 注册表：DeepSeek + 阶跃星辰） ----------------
+#: 端点/模型/key 全在 llm_providers.SPECS（单一真相，本模块不另抄）。
 
 def _needs_translate(title: str) -> bool:
     """中文占比低（<25%）或纯外文（拉丁/西里尔等）→ 需翻译。"""
@@ -66,52 +65,36 @@ def _needs_translate(title: str) -> bool:
     alpha = foreign + cn
     return cn < 0.25 * alpha
 
-def _translate_chunk(key: str, texts: list, timeout: int = 60) -> dict:
-    """翻译单个小批次（≤CHUNK 条），返回 {src: 简体中文}。失败返回空 dict。"""
-    import json, ssl, urllib.request
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    payload = json.dumps({
-        "model": "deepseek-chat",
-        "messages": [{"role": "user", "content":
-            "将以下英文内容逐条翻译为简体中文。以 JSON 数组返回，元素顺序与输入一致，"
-            "每个元素为对应译文，不要任何额外文字或解释。\n输入：" +
-            json.dumps(texts, ensure_ascii=False)}],
-        "temperature": 0.3,
-        "max_tokens": max(500, sum(len(t) // 2 + 30 for t in texts) + 200),
-    }).encode()
-    _u = urllib.parse.urlparse(DEEPSEEK_API_URL)
-    if _u.scheme != "https" or _u.hostname != "api.deepseek.com":
-        raise ValueError(f"翻译 API 端点被篡改: {DEEPSEEK_API_URL!r}")
-    req = urllib.request.Request(
-        DEEPSEEK_API_URL, data=payload,
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-        method="POST",
-    )
-    last_err = None
-    for _ in range(2):  # 重试一次
-        try:
-            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
-                j = json.loads(r.read())
-            ans = j["choices"][0]["message"]["content"].strip()
-            arr = json.loads(ans)
-            if isinstance(arr, list) and len(arr) == len(texts):
-                return {s: (d or s) for s, d in zip(texts, arr)}
-            last_err = f"返回长度不符({len(arr)}!={len(texts)})"
-        except Exception as e:
-            last_err = f"{type(e).__name__}: {e}"
-    print(f"[purify] 翻译批次失败: {last_err}")
+def _translate_chunk(texts: list, timeout: int = 60) -> dict:
+    """翻译单个小批次（≤CHUNK 条），返回 {src: 简体中文}。失败返回空 dict。
+
+    2026-10-03：改走 llm_providers 注册表——多提供方 402 自动切换，且恢复证书
+    校验（旧路径 ssl.CERT_NONE 关闭校验，属不必要的放宽；SSRF 面一并收紧）。
+    """
+    import json
+    import llm_providers
+    try:
+        arr, _used = llm_providers.chat_json(
+            "将以下内容逐条翻译为简体中文。只输出 JSON 数组，元素顺序与输入一致，"
+            "每个元素为对应译文，不要任何额外文字或解释。",
+            json.dumps(texts, ensure_ascii=False),
+            max_tokens=max(500, sum(len(t) // 2 + 30 for t in texts) + 200),
+            timeout=timeout, allow_list=True)
+        if isinstance(arr, list) and len(arr) == len(texts):
+            return {s: (d or s) for s, d in zip(texts, arr)}
+        print(f"[purify] 翻译批次返回长度不符({len(arr)}!={len(texts)})")
+    except Exception as e:
+        print(f"[purify] 翻译批次失败: {type(e).__name__}: {e}")
     return {}
 
-def _translate_via_deepseek(key: str, texts: list) -> dict:
+def _translate_via_llm(texts: list) -> dict:
     """批量翻译：输入英文列表 → {src: 简体中文}。内部按 CHUNK 切片，失败返回空 dict。"""
     if not texts:
         return {}
     CHUNK = 15
     out: dict = {}
     for i in range(0, len(texts), CHUNK):
-        out.update(_translate_chunk(key, texts[i:i + CHUNK]))
+        out.update(_translate_chunk(texts[i:i + CHUNK]))
     return out
 
 def build_translation(conn, titles: list) -> tuple:
@@ -120,7 +103,8 @@ def build_translation(conn, titles: list) -> tuple:
     降级不致命（对抗式分析第 4 刀）：无 key / 超时 / API 异常 → 该批外文进 untranslated，
     报告照常生成并标「🌐未译」，绝不中断其余信息差产出。
     """
-    key = os.environ.get("DEEPSEEK_API_KEY")
+    import llm_providers
+    configured = bool(llm_providers.configured())   # 任一提供方有 key 即可自译（多提供方）
     uniq = list(dict.fromkeys(t for t in titles if t and _needs_translate(t)))
     if not uniq:
         return {}, set()
@@ -135,9 +119,9 @@ def build_translation(conn, titles: list) -> tuple:
     except Exception:
         pass
     todo = [t for t in uniq if t not in cache]
-    if todo and key:
+    if todo and configured:
         try:
-            got = _translate_via_deepseek(key, todo)
+            got = _translate_via_llm(todo)
             for s, d in got.items():
                 cache[s] = d
             if got:

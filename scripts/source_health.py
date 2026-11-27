@@ -71,6 +71,19 @@ EXEMPT_TYPES = ("MANUAL", "BROWSER_X", "BROWSER_DISCOURSE", "WEB_PAGE_WATCH")
 # 不能置 NULL；240 同时是 fetcher 到期判定 `int(... or 240)` 的回落值，两者一致。
 RESET_INTERVAL_MIN = 240
 
+# ============ S5 晋升观察闸（2026-10-05，信源利用不均诊断修复#4） ============
+# 熔断四信号抓不住「天天有新条目但零话题价值」的灌水形态：S1 看零新增（灌水源天天有
+# 新条目，永不触发）；S4 对带 keyword_filter 的源跳过（scout 源普遍带词）。实测
+# #1161 GNews·奖学金订阅(scout)：3 天 130 条、118 条终态不可关联、30 天关联率 0%，
+# 仍 ACTIVE iv=120。本闸只管「晋升来源」的新源观察期：channel_type 为
+# scout/discovered 的 ACTIVE 源，前 50 条的话题关联率 <10% → 间隔直接降到
+# DEMOTE_CEIL（并同步 extra_config.base_interval 锚，防 quality 每日以基准重算打回）。
+# 只降频不暂停（宁缓勿误杀，ADR 0009 阶梯精神）；已到底即幂等跳过。
+SCOUT_DEMOTE_ACTION = "scout_observe_demote"
+SCOUT_CHANNELS = ("scout", "discovered")
+SCOUT_OBSERVE_MIN_ITEMS = 50    # 样本不足不判（同 S4 DRIFT_MIN_ITEMS 精神）
+SCOUT_OBSERVE_MIN_RATIO = 0.10  # 前 50 条关联率低于此值视为灌水
+
 
 def _days_since(iso_date: str | None, today: date) -> int | None:
     """ISO 时间串距今天数（取前 10 位日期部分）；None/畸形 → None。"""
@@ -236,8 +249,78 @@ def run(conn, dry_run: bool = False) -> dict:
                          "paused": [{"id": c["id"]} for c in paused]},
                         ensure_ascii=False)))
         conn.commit()
+    # S5 晋升观察闸（诊断修复#4）：挂在同一日界守卫之后，与死亡熔断同节奏（每日一次）
+    scout_demoted = scout_observe(conn, dry_run=dry_run)
     return {"scanned": scanned, "observe": observe, "demoted": demoted,
-            "paused": paused, "dry": dry_run}
+            "paused": paused, "scout_demoted": scout_demoted, "dry": dry_run}
+
+
+def _load_extra(raw: str | None) -> dict:
+    """extra_config 宽容解析：非法/非 dict 一律空 dict（同 quality._load_extra 口径）。"""
+    try:
+        cfg = json.loads(raw or "{}")
+    except (ValueError, TypeError):
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def scout_observe(conn, dry_run: bool = False) -> list[dict]:
+    """S5 晋升观察闸：scout/discovered 晋升源「前 50 条关联率 <10%」→ 降频到底。
+
+    只降频不暂停；间隔与 base_interval 锚一起写（quality.run_quality 每日以锚
+    重算间隔，只改 crawl_interval_minutes 会被下一轮打回——2026-10-05 #1161
+    修复时实测确认该回写路径）。幂等：已到 DEMOTE_CEIL 且锚已到位的源跳过。
+    """
+    rows = conn.execute(
+        """SELECT id, name, crawl_interval_minutes, extra_config
+           FROM t_source
+           WHERE status='ACTIVE' AND deleted=0 AND channel_type IN (?, ?)""",
+        SCOUT_CHANNELS).fetchall()
+    out: list[dict] = []
+    for r in rows:
+        sid = int(r["id"])
+        total = conn.execute(
+            "SELECT COUNT(*) AS c FROM t_raw_item WHERE source_id=?", (sid,)
+        ).fetchone()["c"]
+        if total < SCOUT_OBSERVE_MIN_ITEMS:
+            continue  # 样本不足不判
+        linked = conn.execute(
+            """SELECT COUNT(*) AS c FROM (
+                   SELECT id FROM t_raw_item WHERE source_id=? ORDER BY id LIMIT ?
+               ) h
+               WHERE EXISTS (SELECT 1 FROM t_topic_source_rel rel WHERE rel.raw_item_id=h.id)""",
+            (sid, SCOUT_OBSERVE_MIN_ITEMS)).fetchone()["c"]
+        if linked / SCOUT_OBSERVE_MIN_ITEMS >= SCOUT_OBSERVE_MIN_RATIO:
+            continue
+        cur_iv = int(r["crawl_interval_minutes"] or 0)
+        cfg = _load_extra(r["extra_config"])
+        if cur_iv <= DEMOTE_CEIL and int(cfg.get("base_interval") or 0) >= DEMOTE_CEIL:
+            continue  # 已到底且锚已同步：幂等跳过
+        out.append({"id": sid, "name": r["name"], "head": linked,
+                    "ratio": round(linked / SCOUT_OBSERVE_MIN_ITEMS, 3),
+                    "from_interval": cur_iv})
+    if dry_run:
+        return out
+    for c in out:
+        cfg = _load_extra(conn.execute(
+            "SELECT extra_config FROM t_source WHERE id=?", (c["id"],)).fetchone()["extra_config"])
+        cfg["base_interval"] = DEMOTE_CEIL
+        conn.execute(
+            "UPDATE t_source SET crawl_interval_minutes=?, extra_config=? WHERE id=?",
+            (DEMOTE_CEIL, json.dumps(cfg, ensure_ascii=False), c["id"]))
+        conn.execute(
+            """INSERT INTO t_audit_log (profile_id, actor, action, target_type, target_id, detail)
+               VALUES (?, 'system', ?, 'source', ?, ?)""",
+            (PROFILE_DEFAULT, SCOUT_DEMOTE_ACTION, str(c["id"]),
+             json.dumps({"name": c["name"],
+                         "signals": [f"晋升观察:前{SCOUT_OBSERVE_MIN_ITEMS}条关联率"
+                                     f"{c['ratio']:.0%}(<{SCOUT_OBSERVE_MIN_RATIO:.0%})"],
+                         "from": c["from_interval"], "to": DEMOTE_CEIL,
+                         "base_anchor": DEMOTE_CEIL},
+                        ensure_ascii=False)))
+    if out:
+        conn.commit()
+    return out
 
 
 def revive(conn, source_ids, reason: str = "", dry_run: bool = False) -> dict:

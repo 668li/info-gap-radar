@@ -29,6 +29,13 @@ info-gap-radar · doctor — 一键体检（2026-09-09 迭代：可靠性工作�
  12. 搜索层执行  —— 近 24h frontier 消费与 ai_search 产出双零 = WARN（搜索层从
                     agent 文字契约变可审计硬闸门；2026-09-30 真集成。执行类审计
                     按 test_constitution_gates 口径可 WARN，产出类才限 INFO）
+ 13. L1 判定器    —— t_wool_judge 最近 judged_at 距今 >48h 报 CRIT（判定器
+                    停摆/欠费 = 非羊毛无闸兜底）；从未判定过 = WARN
+                    （2026-10-03 落地；此前 doctor 对判定器零检查，402 断三天
+                      无人知晓）
+ 14. 停机条件    —— 五条收敛判据的达成度（scripts/stop_conditions.py 计算，
+                    ADR 0020）。此前四条零自动化检测，只能翻复盘文档手查；未
+                    仪表化的闸显式列为「仪表盲区」——没有仪表的闸门不是闸门。
 
 零依赖 stdlib。退出码：有 CRIT → 1，否则 0（可接自动化判断）。
 """
@@ -141,8 +148,12 @@ def run_checks(conn, proxy_probe=None) -> list[dict]:
     # 2. 扫描记录（近 7 天缺勤天数）
     row = conn.execute(
         "SELECT MAX(started_at) m, COUNT(DISTINCT substr(started_at,1,10)) d "
-        "FROM t_scan_log WHERE started_at >= date('now','-7 day')"
+        "FROM t_scan_log WHERE started_at >= date('now','-6 day')"
     ).fetchone()
+    # 2026-10-06 修：窗口原为 date('now','-7 day')，而 `date()` 按**日历日**求差，
+    # 它横跨 8 个日历日（今天 + 前 7 天）→ days_7 可能等于 8，于是报出
+    # 「近 7 天跑了 8 天（缺勤 -1 天）」这种自相矛盾的指标，还判 ✅。
+    # 改为 -6 day 后窗口恰好是 7 个日历日，days_7 ∈ [0,7]，缺勤数不再为负。
     last_scan, days_7 = row["m"], row["d"] or 0
     scan_h = _hours_since(_parse_iso(last_scan))
     if last_scan is None:
@@ -226,18 +237,42 @@ def run_checks(conn, proxy_probe=None) -> list[dict]:
             "SELECT COUNT(*) n FROM t_interaction WHERE event_type='act' "
             "AND created_at >= date('now','-30 day')"
         ).fetchone()["n"]
-        if fb30 == 0 and act30 == 0:
+        # 2026-10-08 ADR 0020 缺陷二：此前判据是 `fb30==0 and act30==0` 才报警，
+        # 而 fb30 被 agent 自评灌到 71（真用户 2），于是唯一不可自证的 act=1
+        # 被平铺在 OK 文案里。现在按 t_audit_log.actor 拆开——只有 'user' 才是用户反馈。
+        fb_user30 = conn.execute(
+            "SELECT COUNT(*) n FROM t_audit_log WHERE action='feedback' "
+            "AND actor='user' AND created_at >= date('now','-30 day')"
+        ).fetchone()["n"]
+        fb_agent30 = conn.execute(
+            "SELECT COUNT(*) n FROM t_audit_log WHERE action='feedback' "
+            "AND actor='agent' AND created_at >= date('now','-30 day')"
+        ).fetchone()["n"]
+
+        # act 降为观察指标（ADR 0020 缺陷三）：「用户真去薅了」是结果不是原因，
+        # 拿它当退出闸=拿自己控制不了的东西考核自己。
+        # 注意 act 本身仍是最强的参与信号——用户真动手了就说明闭环是活的，
+        # 不能因为「没给过反馈」就判它 WARN（首版犯了这个错，见下第二条判据）。
+        parts = (f"真用户反馈 {fb_user30} 条 / agent 自查 {fb_agent30} 条（近30天）"
+                 f" · act 记账 {act30} 次（观察指标，非退出闸）")
+        if act30 == 0 and fb_user30 == 0:
             checks.append({"name": "反馈闭环", "level": WARN,
-                           "msg": "近 30 天 0 反馈 0 真动手（act）——act 破零装置已上线"
-                                  "（2026-09-29 P0）：看榜时 `radar.py did N` 一条命令，或"
-                                  "在 data/inbox/act_今日.txt 行首标 ✅/❌/💾；记账通道修好了，"
-                                  "剩下的是使用"})
+                           "msg": "近 30 天零真实用户信号（0 act + 0 真反馈"
+                                  + (f"，{fb_agent30} 条全是 agent 自查）" if fb_agent30 else "）")
+                                  + "——自评冒充认可，是旧判据失效的根因。" + parts
+                                  + "　通道：看榜时 `radar.py did N`，或在 "
+                                    "data/inbox/act_今日.txt 行首标 ✅/❌/💾"})
+        elif fb_user30 == 0 and fb_agent30 > 0:
+            checks.append({"name": "反馈闭环", "level": WARN,
+                           "msg": f"近 30 天 {fb_agent30} 条反馈全部来自 agent 自查、"
+                                  "零条真用户反馈——自评正在冒充认可，"
+                                  "会污染金标血统与信源调度；看榜后说一声有用/无关即可。"
+                                  + parts})
         elif fb7 == 0:
             checks.append({"name": "反馈闭环", "level": HINT,
-                           "msg": "近 7 天反馈 0 次——闭环空转，简报看完随手反馈一次"})
+                           "msg": "近 7 天无新反馈——闭环空转，简报看完随手反馈一次。" + parts})
         else:
-            checks.append({"name": "反馈闭环", "level": OK,
-                           "msg": f"近 7 天反馈 {fb7} 次 · 近 30 天 act {act30} 次"})
+            checks.append({"name": "反馈闭环", "level": OK, "msg": parts})
     except sqlite3.Error:
         pass
 
@@ -246,16 +281,32 @@ def run_checks(conn, proxy_probe=None) -> list[dict]:
         from pathlib import Path as _P
         import act_inbox as _ai
         stale = 0
+        empty = 0
         if _ai.INBOX_DIR.exists():
             cutoff = datetime.now().timestamp() - 24 * 3600
-            stale = sum(1 for p in _ai.INBOX_DIR.glob("act_*.txt")
-                        if p.stat().st_mtime < cutoff)
-        if stale:
+            for p in _ai.INBOX_DIR.glob("act_*.txt"):
+                if p.stat().st_mtime < cutoff:
+                    stale += 1
+                # 2026-10-06：空壳收件箱比「滞留」更致命——它让「行首标 ✅」无行可标。
+                # 实测 10-01~10-05 五个文件全是表头 0 条目，而旧文案把病因说成
+                # 「心跳 act-inbox 步未生效」（解析侧），方向完全错了：根本没得解析。
+                elif not any(ln.startswith("#") for ln in
+                             p.read_text(encoding="utf-8", errors="replace").splitlines()):
+                    empty += 1
+        if empty:
             checks.append({"name": "act收件箱", "level": WARN,
-                           "msg": f"{stale} 个收件箱文件滞留超 24h——心跳 act-inbox 步未生效，"
+                           "msg": f"{empty} 个收件箱文件**零条目**——act 的「行首标 ✅」"
+                                  "通道无行可标。病根在写入侧（日报空日回落已修，"
+                                  "ADR 见 digest.generate_daily），不是解析侧；"
+                                  "先跑 `radar.py digest` 看是否产出条目"})
+        elif stale:
+            checks.append({"name": "act收件箱", "level": WARN,
+                           "msg": f"{stale} 个收件箱文件滞留超 24h（有条目但心跳没解析）——"
                                   "手动跑 python scripts/radar.py act-inbox 排查"})
         else:
-            checks.append({"name": "act收件箱", "level": OK, "msg": "无滞留（≤24h 内有心跳解析）"})
+            checks.append({"name": "act收件箱", "level": OK,
+                           "msg": f"近 24h 内有写入且条目非空（目录内共 "
+                                  f"{len(list(_ai.INBOX_DIR.glob('act_*.txt')))} 个文件）"})
     except Exception:
         pass
 
@@ -291,7 +342,7 @@ def run_checks(conn, proxy_probe=None) -> list[dict]:
     try:
         import json as _json
         rows = conn.execute(
-            "SELECT created_at, detail FROM t_audit_log "
+            "SELECT created_at, action, detail FROM t_audit_log "
             "WHERE action IN ('digest_daily','digest_ledger') "
             "ORDER BY id DESC LIMIT 30"
         ).fetchall()
@@ -306,19 +357,46 @@ def run_checks(conn, proxy_probe=None) -> list[dict]:
                 checks.append({"name": "产出质量", "level": INFO,
                                "msg": f"最近一次日报/总榜 {rows[0]['created_at'][:16]}（距今 {last_h:.0f}h > 24h）——产出断供（仪器待重设计）"})
             else:
+                # 2026-10-06 修复：两类产物曾合并进同一个日期键，而总榜永远在日报
+                # 6 分钟后跑（audit id 更大、倒序先遇到）→ setdefault 取到的永远是
+                # 总榜的 alive，**日报的 alive=0 被结构性掩盖**。体检在「今天一单
+                # 没出」的那天照样打 ✅。两类产物现在各自独立判定：日报决定「留白」，
+                # 总榜只报自身新鲜度。
                 per_day: dict[str, int] = {}
+                ledger_alive: int | None = None
+                ledger_h: float | None = None
                 for r in rows:  # 倒序遍历，每天首次遇到 = 当天最新一条
                     d = str(r["created_at"])[:10]
-                    per_day.setdefault(d, (_json.loads(r["detail"]) or {}).get("alive") or 0)
+                    act = (_json.loads(r["detail"]) or {})
+                    if r["action"] == "digest_ledger":
+                        if ledger_alive is None:
+                            ledger_alive = act.get("alive") or 0
+                            ledger_h = _hours_since(_parse_iso(r["created_at"]))
+                    else:
+                        per_day.setdefault(d, act.get("alive") or 0)
                 recent = sorted(per_day, reverse=True)[:3]
                 zeros = sum(1 for d in recent if per_day[d] == 0)
-                if len(recent) >= 3 and zeros >= 3:
+                tail = ""
+                if ledger_alive is not None:
+                    tail = (f"；总榜 alive={ledger_alive}"
+                            + (f"（距今 {ledger_h:.0f}h）" if ledger_h is not None else ""))
+                if not recent:
+                    # 窗口内只有总榜记录、没有日报记录——不能说「日报 alive=0」
+                    # （那是把不存在的东西报成零）。日报才是每日产品，总榜是按需视图。
+                    checks.append({"name": "产出质量", "level": HINT,
+                                   "msg": f"近 30 条产物记录里没有日报（digest_daily）"
+                                          f"——日报未产出或久未刷新" + tail})
+                elif len(recent) >= 3 and zeros >= 3:
                     checks.append({"name": "产出质量", "level": INFO,
-                                   "msg": f"连续 {zeros} 个产出日 alive=0——留白（仪器待重设计，非产品失败；2026-09-28 判决）"})
+                                   "msg": f"连续 {zeros} 个日报 alive=0——留白（仪器待重设计，非产品失败；2026-09-28 判决）" + tail})
+                elif recent and per_day[recent[0]] == 0:
+                    # 单日留白也要说：日报空是产品事实，不该被总榜的 alive 盖住
+                    checks.append({"name": "产出质量", "level": INFO,
+                                   "msg": f"最近一次日报 alive=0（{recent[0]}）——今日无新增，非故障" + tail})
                 else:
                     latest = per_day[recent[0]] if recent else 0
                     checks.append({"name": "产出质量", "level": OK,
-                                   "msg": f"最近一次日报 alive={latest}（距今 {last_h:.1f}h）；近 {len(recent)} 个产出日 {zeros} 天留白"})
+                                   "msg": f"最近一次日报 alive={latest}（距今 {last_h:.1f}h）；近 {len(recent)} 个日报 {zeros} 天留白" + tail})
     except sqlite3.Error as e:
         checks.append({"name": "产出质量", "level": HINT, "msg": f"检查跳过（{type(e).__name__}）"})
 
@@ -390,6 +468,55 @@ def run_checks(conn, proxy_probe=None) -> list[dict]:
                            "msg": f"近 24h frontier 回填 {n_frontier} 次 · ai_search 产出 {n_ai} 条"})
     except sqlite3.Error:
         pass
+    # 13. L1 判定器存活（2026-10-03 验收 §2.3）：判定器调用失败必须**可见**。
+    #     wool_judge._work 把异常整条吞掉（scripts/wool_judge.py:188-191），
+    #     judge_pool 照常返回 stats，调用方不看 failed → 402/欠费这类故障
+    #     静默三天，日报准入退化成「没判定」也没人知道（2026-10-03 实测：
+    #     max(judged_at) 停在 2026-10-02，可见话题仅 17.8% 有判定）。
+    try:
+        row = conn.execute(
+            "SELECT MAX(judged_at) d, COUNT(*) n FROM t_wool_judge").fetchone()
+        if not row["d"]:
+            checks.append({"name": "L1判定器", "level": WARN,
+                           "msg": "t_wool_judge 为空——判定器从未成功判定过，"
+                                  "正文准入只剩实抓确认一道闸（radar.py wool-judge）"})
+        else:
+            age_h = _hours_since(_parse_iso(row["d"]))
+            if age_h is not None and age_h > 48:
+                checks.append({"name": "L1判定器", "level": CRIT,
+                               "msg": f"最近一次判定 {row['d']}（{age_h:.0f} 小时前）——"
+                                      "判定器疑似停摆/欠费，非羊毛无闸兜底；"
+                                      "补余额或换 key 后跑 radar.py wool-judge --limit 400"})
+            else:
+                checks.append({"name": "L1判定器", "level": OK,
+                               "msg": f"最近判定 {row['d']} · 累计 {row['n']} 条"})
+    except sqlite3.Error:
+        pass
+
+    # 14. 停机条件仪表（2026-10-08 ADR 0020 缺陷三）：此前四条收敛判据**零自动化
+    #    检测**（全 scripts/ grep「停机条件」0 命中），「够好了没有」只能翻复盘文档手查；
+    #    而唯一不可自证的那条恰恰没有仪表。退出闸改由 stop_conditions 计算，
+    #    未仪表化的闸显式列出（没有仪表的闸门不是闸门，静默跳过等于藏问题）。
+    try:
+        import stop_conditions
+        sc = stop_conditions.evaluate(conn)
+        marks = " ".join(
+            f"{it['id']}{'✅' if it['ok'] else '❌'}" for it in sc["items"])
+        msg = f"{sc['ok_count']}/{sc['total']} 达标 · {marks}｜{sc['items'][0]['name']} " \
+              f"{sc['items'][0]['value']}（目标 {sc['items'][0]['target']}）"
+        if sc["met"]:
+            checks.append({"name": "停机条件", "level": OK,
+                           "msg": f"五条全部达标 {marks}——按 ADR 0020 可宣布收口，"
+                                  "此后新问题只进 backlog，不触发新一轮架构改造"})
+        elif sc["blind_spots"]:
+            checks.append({"name": "停机条件", "level": WARN,
+                           "msg": msg + f"｜⚠️ 仪表盲区（无指标）: {', '.join(sc['blind_spots'])}"})
+        else:
+            checks.append({"name": "停机条件", "level": HINT, "msg": msg})
+    except Exception as e:
+        checks.append({"name": "停机条件", "level": WARN,
+                       "msg": f"instrument 自身报错: {type(e).__name__}: {e}——"
+                              "闸门不可见比不达标更危险"})
     return checks
 
 
@@ -407,6 +534,13 @@ def run() -> int:
         if c["level"] == CRIT:
             crit += 1
         print(f"  {_ICON[c['level']]} {c['name']}：{c['msg']}")
+    # LLM 提供方配置态（零网络，只看 key 在不在；谁判的活看 t_wool_judge.model 列）
+    try:
+        import llm_providers
+        for line in llm_providers.status_lines():
+            print(f"  · LLM 提供方：{line}")
+    except Exception:
+        pass
     if crit:
         print(f"[doctor] {crit} 项 CRIT——每日自动化/采集链路需要人工介入")
     else:

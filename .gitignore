@@ -22,3 +22,4 @@ venv/
 ai-image-*.jpg
 scripts/_tmp_*.py
 data/inbox/
+reports_tmp_cmdtest/

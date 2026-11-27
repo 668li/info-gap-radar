@@ -114,6 +114,46 @@ def main():
                         help="试抓（ADR 0008）：指定 --source-id 时真实抓取但回滚不落库；"
                              "否则仅列待抓清单")
 
+    p_watch = sub.add_parser("watch", help="T0 分钟层：策展频道高频增量抓取（ADR 0019）")
+    p_watch.add_argument("--ids", type=int, nargs="*", default=None,
+                         help="只处理这些源 id（默认全部 T0 源）")
+    p_watch.add_argument("--seed", type=int, default=None,
+                         help="按真库证据挑 top-N 个 TG 频道标为 T0 并退出")
+    p_watch.add_argument("--apply", action="store_true",
+                         help="配合 --seed 写库（默认只预览）")
+    p_watch.add_argument("--dry-run", action="store_true",
+                         help="只列本轮将抓的源，不发起任何网络请求")
+
+    p_search = sub.add_parser(
+        "search-layer",
+        help="🔍 搜索层：playbook 逐词搜+LLM 判读+资产化入库（ADR 0020；每日一次）")
+    p_search.add_argument("--limit", type=int, default=0, help="只跑前 N 个词（排障）")
+    p_search.add_argument("--force", action="store_true", help="忽略每日一次守卫")
+    p_search.add_argument("--dry-run", action="store_true", help="只列搜索计划，不调 API")
+
+    p_dedup = sub.add_parser("dedup-backfill", help="回填历史条目的 link_key/content_fp 双键（ADR 0019）")
+    p_dedup.add_argument("--limit", type=int, default=5000, help="单批行数（默认 5000）")
+    p_dedup.add_argument("--all", action="store_true", help="循环回填到无可填行为止")
+    p_dedup.add_argument("--dry-run", action="store_true", help="只统计不写库")
+    p_dedup.add_argument("--mark-ecom", action="store_true",
+                         help="把存量电商价格噪声行置终态（释放 entity 重跑预算）")
+
+    p_pubbf = sub.add_parser(
+        "published-backfill",
+        help="历史行 published_at 空值回填 fetched_at + published_estimated 标"
+             "（2026-10-06 时效诊断；建议空闲窗分批跑）")
+    p_pubbf.add_argument("--limit", type=int, default=5000, help="单批行数（默认 5000）")
+    p_pubbf.add_argument("--all", action="store_true", help="循环回填到无可填行为止")
+    p_pubbf.add_argument("--dry-run", action="store_true", help="只统计不写库")
+
+    p_tier = sub.add_parser("tier", help="分层标记 T0/T1/T2：分钟层/官方公告/兜底层（ADR 0019）")
+    p_tier.add_argument("--show", action="store_true", help="列出全部分层现状")
+    p_tier.add_argument("--ids", type=int, nargs="*", default=None, help="手工标记这些源")
+    p_tier.add_argument("--set", dest="set_tier", default=None, choices=["T0", "T1", "T2", "none"],
+                        help="目标分层（none = 撤掉标记）")
+    p_tier.add_argument("--seed-t2", action="store_true", help="按信源性质挑 T2 兜底层")
+    p_tier.add_argument("--apply", action="store_true", help="写库（默认只预览）")
+
     p_ent = sub.add_parser("entity", help="M2 实体化：raw_item → topic 证据关联")
     p_ent.add_argument("--reset", action="store_true", help="清空关联并重跑")
     p_ent.add_argument("--threshold", type=float, default=entity.DEFAULT_THRESHOLD)
@@ -152,6 +192,9 @@ def main():
     p_wj.add_argument("--limit", type=int, default=200, help="本轮最多判定条数（默认 200）")
     p_wj.add_argument("--redo", action="store_true", help="重判已判定条目（提示词迭代后用）")
     p_wj.add_argument("--dry-run", action="store_true", help="只判不写库")
+    p_wj.add_argument("--selfcheck", action="store_true",
+                      help="连通性自检：一次最小真实 API 调用（个位数 token，不写库）——"
+                           "充值后秒级确认 key 可用；402/超时/无 key 各给一行可行动诊断")
     p_sm = sub.add_parser("source-mode", help="信号源开关（ADR 0008）：signal_only=只作证据折叠附录，不占主榜席")
     p_sm.add_argument("source_ref", help="信源 id 或名称片段")
     p_sm.add_argument("mode", choices=["editorial", "signal_only"])
@@ -429,6 +472,123 @@ def main():
                 print(f"[radar] 采集批次 {stat.get('batch_id')}: 成功 {stat.get('success')} / 失败 {stat.get('fail')} / 新条目 {stat.get('new_items')}")
         finally:
             conn.close()
+    elif cmd == "search-layer":
+        import search_layer
+        st = search_layer.run(limit=args.limit, force=args.force, dry_run=args.dry_run)
+        if not args.dry_run and not st.get("terms"):
+            print("[radar] 搜索层未执行：无 EXA_API_KEY 或 playbook 不可读")
+    elif cmd == "watch":
+        import tg_watch
+        conn = db.get_connection()
+        try:
+            if args.seed is not None:
+                st = tg_watch.seed_t0(conn, limit=args.seed, apply=args.apply)
+                verb = "已标记 T0" if args.apply else "预览标记 T0"
+                print(f"[radar] {verb}: 扫 {st['scanned']} 个 TG 源 · 入选 {len(st['candidates'])}"
+                      f" · 实际改写 {st['changed']}"
+                      + ("（未写库，加 --apply 生效）" if st["dry"] else ""))
+                for c in st["candidates"]:
+                    print(f"    [{c['id']}] {c['name']}: 真羊毛归属 {c['admitted']} · "
+                          f"7天产出 {c['yield7']} 条")
+            else:
+                st = tg_watch.watch_once(conn, source_ids=args.ids, dry_run=args.dry_run)
+                print(f"[radar] T0 分钟层: 候选 {st['candidates']} 源 · 本轮到期 {st['due']}"
+                      f" · 成功 {st['crawled']} / 失败 {st['fail']} · 新条目 {st['new_items']}"
+                      + ("（dry-run 未发起网络请求）" if st["dry"] else ""))
+                for w in st["skipped"][:10]:
+                    print(f"    [{w['id']}] {w['name']}: {w['reason']}")
+                for e in st["errors"][:10]:
+                    print(f"    ! {e}")
+        finally:
+            conn.close()
+    elif cmd == "dedup-backfill":
+        conn = db.get_connection()
+        try:
+            if args.mark_ecom:
+                st = fetcher.mark_ecom_terminal(conn, limit=args.limit,
+                                                dry_run=args.dry_run)
+                print(f"[radar] 电商噪声终态: 扫 {st['scanned']} 条待实体化 · "
+                      f"标记 {st['marked']} 条 · 待实体化总量 {st['pending_total']}"
+                      + ("（dry-run 未写库）" if args.dry_run else ""))
+                break_out = True
+            else:
+                break_out = False
+            filled = batches = 0
+            remaining = 0
+            while True:
+                st = fetcher.backfill_identity_keys(conn, limit=args.limit,
+                                                    dry_run=args.dry_run)
+                filled += st["filled"]
+                batches += 1
+                remaining = st["remaining"]
+                if args.dry_run or remaining == 0 or not args.all or st["scanned"] == 0:
+                    break
+        finally:
+            conn.close()
+        if not break_out:
+            print(f"[radar] 双键回填: {batches} 批 · 回填 {filled} 行 · 剩余 {remaining}"
+                  + ("（dry-run 未写库）" if args.dry_run else ""))
+    elif cmd == "published-backfill":
+        conn = db.get_connection()
+        try:
+            filled = batches = skipped = 0
+            remaining = 0
+            while True:
+                st = fetcher.backfill_published_estimates(
+                    conn, limit=args.limit, dry_run=args.dry_run)
+                filled += st["filled"]
+                skipped += st["bad_fetched_skipped"]
+                batches += 1
+                remaining = st["remaining"]
+                # filled==0 也必须退：坏 fetched_at 行永远不回填（scanned>0 但
+                # 无进展），没有这道闸 --all 会死循环
+                if (args.dry_run or remaining == 0 or not args.all
+                        or st["scanned"] == 0 or st["filled"] == 0):
+                    break
+        finally:
+            conn.close()
+        print(f"[radar] published 回填: {batches} 批 · 回填 {filled} 行"
+              f" · 坏 fetched_at 跳过 {skipped} · 剩余 {remaining}"
+              + ("（dry-run 未写库）" if args.dry_run else "")
+              + " · 延迟统计请用 json_extract(extra,'$.published_estimated') IS NULL 排除")
+    elif cmd == "tier":
+        import tg_watch
+        conn = db.get_connection()
+        try:
+            if args.show:
+                rows = tg_watch.show_tiers(conn)
+                from collections import Counter
+                cnt = Counter(r["tier"] for r in rows)
+                print(f"[radar] 分层现状: " + " · ".join(
+                    f"{k}={v}" for k, v in sorted(cnt.items())))
+                for r in rows:
+                    if r["tier"] != "-":
+                        print(f"    [{r['tier']}] [{r['id']}] {r['name']}: "
+                              f"{r['source_type']}/{r['channel_type']} · "
+                              f"间隔 {r['crawl_interval_minutes']}min · 连败 {r['consecutive_fail_count']}")
+            elif args.seed_t2:
+                st = tg_watch.seed_t2(conn, apply=args.apply)
+                verb = "已标记 T2" if args.apply else "预览标记 T2"
+                print(f"[radar] {verb}: 扫 {st['scanned']} ACTIVE 源 · 入选 {len(st['candidates'])}"
+                      f" · 实际改写 {st['changed']}"
+                      + ("（未写库，加 --apply 生效）" if st["dry"] else ""))
+                for c in st["candidates"][:20]:
+                    print(f"    [{c['id']}] {c['name']}: {c['source_type']}/{c['channel_type']}")
+            elif args.ids and args.set_tier:
+                tier = args.set_tier
+                changed = []
+                if args.apply:
+                    for sid in args.ids:
+                        tg_watch.set_tier(conn, sid,
+                                          None if tier == "none" else tier)
+                        changed.append(sid)
+                    conn.commit()
+                print(f"[radar] {'已标记' if args.apply else '预览标记'} {len(args.ids)} 源 → {tier}"
+                      + ("（未写库，加 --apply 生效）" if not args.apply else ""))
+            else:
+                print("[radar] tier 需要 --show / --seed-t2 / (--ids N... --set T0|T1|T2|none)")
+        finally:
+            conn.close()
     elif cmd == "entity":
         conn = db.get_connection()
         try:
@@ -556,6 +716,10 @@ def main():
             print(f"[radar] 校准报告: {res['report_path']}")
     elif cmd == "wool-judge":
         import wool_judge
+        if args.selfcheck:
+            # 纯 API 连通性检查：不 init 库、不碰连接，绝不写库（2026-10-03 验收：
+            # 402 停摆后充值要 5 秒内确认 key 可用，不等下轮心跳）
+            raise SystemExit(wool_judge.selfcheck())
         db.init_db()  # 幂等：裸 CLI 不依赖 pipeline 先跑（老库补建 t_wool_judge）
         conn = db.get_connection()
         try:
@@ -599,6 +763,7 @@ def main():
         else:
             print(f"[radar] 死亡熔断: 扫 {st['scanned']} ACTIVE 源 · "
                   f"观察 {len(st['observe'])} / 降频 {len(st['demoted'])} / PAUSE {len(st['paused'])}"
+                  f" / 晋升观察降频 {len(st.get('scout_demoted') or [])}"
                   + ("（dry-run 未写库）" if st.get("dry") else ""))
             for c in (st["paused"] + st["demoted"] + st["observe"])[:20]:
                 print(f"    [{c['id']}] {c['name']}: {' / '.join(c['signals'])} → {c['action']}")
@@ -1362,6 +1527,20 @@ def main():
                       f"（重复跳过 {ist.get('dup_skipped', 0)} / 乱行 {ist.get('bad', 0)}）")
             except Exception as e:
                 print(f"[radar] ⚠️ act 收件箱解析跳过（不影响主链路）: {type(e).__name__}: {e}")
+            # 搜索层（2026-10-08 ADR 0020 缺陷一）：playbook 逐词搜 + LLM 判读 +
+            # 资产化入库。**此前搜索层只是 agent 手动的文字契约**（SKILL.md 写
+            # 「可审计硬闸门」但 Python 跑不出来）——ADR 0013 实测 09-30 日报 18/19 条
+            # 来自手动搜索层、信源管道只贡献 1 条且是误报；2026-10-08 复现
+            # （825 条入库→端上 1 条，手动搜 30 秒→$7,000 活动话题库 0 命中）。
+            # 每日一次（UTC 日界守卫），失败不阻断（增强层，抖动不挡主链路）。
+            print("[radar] === 6.85/6 搜索层（playbook 逐词搜 + LLM 判读，每日一次，失败不阻断）===")
+            try:
+                import search_layer
+                sstat = search_layer.run()
+                if not sstat.get("terms"):
+                    print("[radar] 搜索层: 未执行（无凭证或 playbook 不可读，见 doctor 检查 12）")
+            except Exception as e:
+                print(f"[radar] ⚠️ 搜索层跳过（不影响主链路）: {type(e).__name__}: {e}")
             # 信源间隔自适应（2026-09-29 ADR 0008 F3）：按近 7 天产出调
             # crawl_interval——高产提频、零产降频；X/浏览器/盯梢源豁免（合规红线
             # 与指纹节奏人工把控），失败源不动。每日一次（CN 日界守卫）。
@@ -1387,7 +1566,8 @@ def main():
                     print(f"[radar] 死亡熔断: {hstat['skipped']}")
                 else:
                     print(f"[radar] 死亡熔断: 扫 {hstat['scanned']} 源 · 观察 "
-                          f"{len(hstat['observe'])} / 降频 {len(hstat['demoted'])} / PAUSE {len(hstat['paused'])}")
+                          f"{len(hstat['observe'])} / 降频 {len(hstat['demoted'])} / PAUSE {len(hstat['paused'])}"
+                          f" / 晋升观察降频 {len(hstat.get('scout_demoted') or [])}")
             except Exception as e:
                 print(f"[radar] ⚠️ 死亡熔断跳过（不影响主链路）: {type(e).__name__}: {e}")
             # 数据资产备份（2026-09-29 用户批准）：主库快照+金标注+act收件箱 →

@@ -46,12 +46,14 @@ def force_utf8_stdio() -> None:
 def get_connection(db_path: str | os.PathLike = DEFAULT_DB_PATH) -> sqlite3.Connection:
     """获取数据库连接，开启外键约束与 WAL 模式。"""
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path, timeout=15)
+    # timeout/busy_timeout 60s：心跳主跑的 pipeline 有分钟级长写事务（批量入库），
+    # 15s 撞上仍报 locked（2026-10-04 wool-judge 与主跑并行实测）——等比炸好。
+    conn = sqlite3.connect(db_path, timeout=60)
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     # busy_timeout：WAL 多进程并发（pipeline 刚退出句柄未释放 / 多会话并行）时
-    # 等锁最多 15s 再报 locked，而不是立刻炸（2026-09-06 digest --search 连续撞锁修复）
-    conn.execute("PRAGMA busy_timeout = 15000")
+    # 等锁最多 60s 再报 locked，而不是立刻炸（2026-09-06 digest --search 连续撞锁修复）
+    conn.execute("PRAGMA busy_timeout = 60000")
     conn.row_factory = sqlite3.Row
     # P0-2：真实价值估算列（幂等加列，兼容老库）
     try:
@@ -79,6 +81,26 @@ def get_connection(db_path: str | os.PathLike = DEFAULT_DB_PATH) -> sqlite3.Conn
     try:
         conn.execute(
             "ALTER TABLE t_source ADD COLUMN participation_mode VARCHAR(16) NOT NULL DEFAULT 'editorial'")
+    except sqlite3.OperationalError:
+        pass
+    # 去重双键（2026-10-04 ADR 0019 阶段 2）：content_hash 掺标题导致标题一改就
+    # 重复入库、链接挂追踪参数也重复；且消息被编辑我们完全看不出。拆两列：
+    # link_key=规范化URL 的 sha256（幂等主键），content_fp=标题+正文（排除时间戳，
+    # 指纹变化=被编辑）。老行留 NULL，由 radar.py dedup-backfill 回填。
+    try:
+        conn.execute("ALTER TABLE t_raw_item ADD COLUMN link_key CHAR(64) DEFAULT NULL")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        conn.execute("ALTER TABLE t_raw_item ADD COLUMN content_fp CHAR(64) DEFAULT NULL")
+    except sqlite3.OperationalError:
+        pass
+    # 双键去重的查询索引（init_db 的 SCHEMA_STATEMENTS 里同名索引只覆盖新库，
+    # 老库走这里幂等补建——与上面 ADD COLUMN 同一纪律）。
+    # 必须包 try：新库上 get_connection 早于 init_db 建表，此时 t_raw_item 尚不存在。
+    try:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_raw_source_linkkey ON t_raw_item (source_id, link_key)")
     except sqlite3.OperationalError:
         pass
     # 抓取水位线表（幂等建表，2026-09-28 W3）——radar.py scan 不跑 init_db，
@@ -252,11 +274,14 @@ SCHEMA_STATEMENTS: list[str] = [
       community_signal TEXT DEFAULT NULL,
       extra TEXT DEFAULT NULL,
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      link_key CHAR(64) DEFAULT NULL,
+      content_fp CHAR(64) DEFAULT NULL,
       UNIQUE (profile_id, content_hash)
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_raw_source_fetched ON t_raw_item (source_id, fetched_at)",
     "CREATE INDEX IF NOT EXISTS idx_raw_processed ON t_raw_item (processed)",
+    "CREATE INDEX IF NOT EXISTS idx_raw_source_linkkey ON t_raw_item (source_id, link_key)",
 
     # ============ T03 话题聚合根（核心域，完整） ============
     """

@@ -18,8 +18,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+# tests/ 也要在 path 上：_llm_guard 是同目录辅助模块，
+# 只有 `discover -s tests` 才会自动把它加进来，显式跑 tests.X 时不会
+sys.path.insert(0, str(ROOT / "tests"))
 
 from db import init_db, get_connection, PROFILE_DEFAULT  # noqa: E402
+import _llm_guard  # noqa: E402
 import db  # noqa: E402
 import digest  # noqa: E402
 import act_inbox  # noqa: E402
@@ -280,7 +284,7 @@ class TestLedgerSplitIntegration(unittest.TestCase):
         self.conn = get_connection(self.path)
         # 判定前移（ADR 0013）会调真 DeepSeek API——测试必须密闭：摘掉 key，
         # _judge_newcomers 见 no_key 即降级跳过
-        self._had_key = os.environ.pop("DEEPSEEK_API_KEY", None)
+        self._saved_llm_keys = _llm_guard.pop_all_provider_keys()
         # generate_ledger 内部 get_connection() 无参 → patch 默认参数指向 temp 库
         # （否则会连到真实 radar_live.db，tests/test_digest_rules.py 同款防护）
         self._orig_defaults = db.get_connection.__defaults__
@@ -297,20 +301,23 @@ class TestLedgerSplitIntegration(unittest.TestCase):
         self.conn.close()
         digest.REPORT_DIR = self._orig_report_dir
         act_inbox.INBOX_DIR = self._orig_inbox_dir
-        if self._had_key is not None:
-            os.environ["DEEPSEEK_API_KEY"] = self._had_key
+        _llm_guard.restore_provider_keys(self._saved_llm_keys)
         if os.path.exists(self.path):
             os.remove(self.path)
         if os.path.exists(self.tmpdir):
             os.rmdir(self.tmpdir)
 
     def _insert(self, title, howto, ref):
+        # welfare_status='可领'：2026-10-03 正文收紧（_is_claimable）后，正文只收
+        # 实抓确认可领（✅）或判定器 admit=1 的条目。本组夹具测的是「主榜准入
+        # 分流」这一层，先把领取路径确认到位（=实抓可领），否则全部条目会因
+        # 无判定而落附录，测的就不再是准入闸了。
         self.conn.execute(
             "INSERT INTO t_topic (profile_id, title, summary, circle_code, status,"
             " info_gap_degree, discovery_channel, applicable_profiles,"
-            " ai_vendor_welfare_type, reference_url, welfare_howto)"
+            " ai_vendor_welfare_type, reference_url, welfare_howto, welfare_status)"
             " VALUES (?, ?, '云厂商活动页说明：登录控制台领取算力券', 'default', 'ACTIVE', 4,"
-            " 'user_reported', '[\"default\"]', '免费额度', ?, ?)",
+            " 'user_reported', '[\"default\"]', '免费额度', ?, ?, '可领')",
             (PROFILE_DEFAULT, title, ref, howto))
         return self.conn.execute("SELECT last_insert_rowid()").fetchone()[0]
 

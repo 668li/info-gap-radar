@@ -1,4 +1,4 @@
-# Info-gap-radar system-level heartbeat fallback (scheduled_heartbeat.ps1)
+﻿# Info-gap-radar system-level heartbeat fallback (scheduled_heartbeat.ps1)
 #
 # Why: the ZCode host cron does not catch up on missed firings (found 2026-09-28).
 # This scheduled task guarantees a floor cadence for the mechanical chain
@@ -8,6 +8,7 @@
 # Mode contract (same as the ZCode automation):
 #   radar_heartbeat date != today AND hour >= 8  ->  DAILY MAIN RUN
 #       pipeline -> doctor -> enrich-welfare(cross-source, 30) -> digest --search
+#       -> scout(ADR 0015/0018 觅食排班, 2026-10-03: 引擎每日自寻源，只入池不转正)
 #   otherwise                                    ->  QUICK SCAN
 #       scan --respect-interval -> enrich-welfare(cross-source, 15) -> act-inbox
 #   (act-inbox, 2026-09-29 P0: parse data/inbox/act_*.txt markers into
@@ -53,6 +54,9 @@ if ($mode -eq "main") {
     Run-Step "doctor" @("scripts\radar.py", "doctor") 4 | Out-Null
     Run-Step "enrich" @("scripts\radar.py", "enrich-welfare", "--limit", "30") 1 | Out-Null
     Run-Step "digest" @("scripts\radar.py", "digest", "--search") 1 | Out-Null
+    # ADR 0015/0018 觅食排班（2026-10-03）：每日一轮 scout——搜索四通道找新域+probe 实证+
+    # 候选入池（只入池不转正，转正仍归用户复核）。主动性闭环的落地：引擎自己找源，不再等人喂。
+    Run-Step "scout" @("scripts\radar.py", "scout", "--topic", "AI羊毛信息差", "--keywords", "免费额度,学生优惠,内测,白嫖,羊毛,免费试用") 3 | Out-Null
     Log "=== DAILY MAIN RUN end ==="
 }
 else {

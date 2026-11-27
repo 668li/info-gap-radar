@@ -206,7 +206,7 @@ def _upsert_candidate(conn, domain: str, name: str | None = None, origin: str = 
         return 0
     # 黑名单硬否决：与 discovery.record_candidate 同一口径（导航/广告/巨头站不入池）
     import discovery
-    if domain in discovery.AD_BLACKLIST:
+    if discovery.in_ad_blacklist(domain):
         return 0
     try:
         exists = conn.execute(
@@ -304,7 +304,7 @@ def register_domain_only(conn, domain: str, name: str | None = None,
     domain = (domain or "").strip().lower()
     if not domain or " " in domain or "." not in domain:
         return {"registered": False, "reason": "invalid_domain"}
-    if domain in discovery.AD_BLACKLIST:
+    if discovery.in_ad_blacklist(domain):
         return {"registered": False, "reason": "blacklisted"}
     cid = _upsert_candidate(conn, domain, name, origin=via)
     if cid:

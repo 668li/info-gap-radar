@@ -89,11 +89,25 @@ def _resolve_topic(conn, ref) -> dict | None:
     return dict(row) if row else None
 
 
-def apply_feedback(conn, ref, feedback: str = "useful", reason: str | None = None) -> dict:
-    """对话题打反馈并驱动信源重排。返回影响报告。"""
+#: 反馈来源标记（t_audit_log.actor）。2026-10-08 起拆分：
+#: agent 自查此前与用户真反馈同写 'user'，导致「反馈闭环」检查被自评噪声掩盖
+#: （实测近30天反馈 71 条、真实用户 2 条，doctor 仍输出 OK——ADR 0020 缺陷二）。
+ACTOR_USER = "user"
+ACTOR_AGENT = "agent"
+
+
+def apply_feedback(conn, ref, feedback: str = "useful", reason: str | None = None,
+                   actor: str = ACTOR_USER) -> dict:
+    """对话题打反馈并驱动信源重排。返回影响报告。
+
+    actor：来源标记，默认 'user'（CLI/聊天通道均为用户本人）。agent 自查路径
+    必须显式传 ACTOR_AGENT，否则会伪装成用户认可、同时污染金标 feedback 血统。
+    """
     topic = _resolve_topic(conn, ref)
     if not topic:
         raise ValueError(f"话题不存在: {ref}（支持 id 或 t062 形式）")
+    if actor not in (ACTOR_USER, ACTOR_AGENT):
+        raise ValueError(f"未知 actor: {actor}（只允许 {ACTOR_USER}/{ACTOR_AGENT}）")
 
     fb = feedback if feedback in POSITIVE | NEGATIVE else "useful"
     positive = fb in POSITIVE
@@ -175,13 +189,13 @@ def apply_feedback(conn, ref, feedback: str = "useful", reason: str | None = Non
         due = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         conn.execute("UPDATE t_topic SET next_verify_due=? WHERE id=?", (due, topic["id"]))
 
-    # 5. 审计留痕
+    # 5. 审计留痕（actor 落库，区分用户真反馈与 agent 自查）
     conn.execute(
         """
         INSERT INTO t_audit_log (profile_id, actor, action, target_type, target_id, detail)
-        VALUES (?, 'user', 'feedback', 'topic', ?, ?)
+        VALUES (?, ?, 'feedback', 'topic', ?, ?)
         """,
-        (PROFILE_DEFAULT, str(topic["id"]),
+        (PROFILE_DEFAULT, actor, str(topic["id"]),
          json.dumps({"feedback": fb, "reason": reason, "sources": len(touched),
                      "suggestions": suggestions, "item_action": item_action},
                     ensure_ascii=False)),

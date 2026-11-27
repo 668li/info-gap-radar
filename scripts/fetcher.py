@@ -36,6 +36,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from db import DEFAULT_DB_PATH, get_connection, PROFILE_DEFAULT, set_config
+from guards import is_ecom_noise
+import urlnorm
 
 ROOT = Path(__file__).resolve().parent.parent
 TIMEOUT = 10
@@ -1118,6 +1120,39 @@ def parse_intel_list(content: str, base_url: str, max_items: int = 60) -> list[d
     return items
 
 
+def parse_nav_directory_items(content: str, base_url: str, max_items: int = 200) -> list[dict]:
+    """导航站目录页 → raw_item 形态（ADR 0018「导航即信源」，NAV_DIRECTORY 通道）。
+
+    抽取逻辑全部委托 nav_directory.parse_nav_directory（泛化 WebStack/OneNav 系
+    导航主题：条目卡 <a data-url=站外直链 title=条目名>，绝不盲抓全页外链——
+    详情页「相关推荐」会混入广告店铺）。条目名级风险（成品号/账号售卖）在
+    RISK_NAME_RE parse 层即剔除。产出：
+      title = 条目名；url = 站外优惠直链（出处闸口径：t_raw_item.url 直指
+      真实优惠页）；summary 带 [导航目录|分类] 前缀；extra 带详情页 URL 与
+      分类（供后续人工复核溯源）。external_links 由 _crawl_source 分支用同一
+      批条目构造 → run_scan 末尾既有 discovery.record_candidate_batch 钩子
+      入候选池（锚文本=条目名，供信号词命中）。
+    """
+    import nav_directory as _nd  # 函数内导入（同 free_registry_crawl 先例），避免 import 环
+    items: list[dict] = []
+    for e in _nd.parse_nav_directory(content, base_url):
+        if _nd.RISK_NAME_RE.search(e.get("name") or ""):
+            continue
+        items.append({
+            "title": (e.get("name") or e["offer_url"])[:220],
+            "url": e["offer_url"],
+            "published": None,
+            "summary": f"[导航目录|{e.get('category') or '未分类'}] 详情页 {e.get('detail_url')}"[:600],
+            "extra": json.dumps({"nav_detail_url": e.get("detail_url"),
+                                 "nav_category": e.get("category") or "",
+                                 "nav_entry": (e.get("name") or "")[:120]},
+                                ensure_ascii=False),
+        })
+        if len(items) >= max_items:
+            break
+    return items
+
+
 # ---------------- ADR 0012 阶段 4：结构性扩源适配器 ----------------
 
 #: Bluesky 匿名可用的 host。**必须是 api.bsky.app** —— 2026-09-30 实测
@@ -1696,7 +1731,7 @@ def page_watch_crawl(conn, source: dict) -> list[dict]:
 # 「结构突变」信号。只采标签不吃正文——正文日更而骨架稳定是常态。
 STRUCT_HASH_TYPES = frozenset({
     "HTML_LIST", "GITHUB_TRENDING", "BILIBILI_POPULAR", "TOHUB",
-    "REBANG", "TELEGRAM_WEB", "INTEL_LIST",
+    "REBANG", "TELEGRAM_WEB", "INTEL_LIST", "NAV_DIRECTORY",
 })
 
 
@@ -1959,6 +1994,15 @@ def _crawl_source(conn, source: dict) -> list[dict]:
         items = parse_github_search(content, url)
         adapter = "GithubSearchAdapter"
         external_links = [{"title": it.get("title"), "url": it["url"]} for it in items if it.get("url")]
+    elif stype == "NAV_DIRECTORY":
+        # ADR 0018「导航即信源」：目录条目带分类落 t_raw_item（出处=站外优惠
+        # 直链），external_links 走 run_scan 末尾既有 discovery 钩子入候选池。
+        # 抓取点只认 data-url / site-go 主链（nav_directory 模块头：盲抓全页
+        # 外链会把详情页广告店铺灌进候选池，实测教训）。本分支内无 commit，
+        # 试抓 dry-run 回滚语义保持成立。
+        items = parse_nav_directory_items(content, url)
+        adapter = "NavDirectoryAdapter"
+        external_links = [{"title": it.get("title"), "url": it["url"]} for it in items if it.get("url")]
     elif stype == "BLUESKY_SEARCH":
         # ADR 0012 阶段 4.3：唯一能匿名做「服务端关键词过滤」的社交 API。
         # host 必须是 api.bsky.app —— public.api.bsky.app 实测 403、bsky.social 要鉴权。
@@ -1999,10 +2043,12 @@ def _store_items(conn, source: dict, stype: str, items: list[dict], adapter: str
         (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), source["id"]),
     )
 
-    # 落 t_raw_item（content_hash 去重）
+    # 落 t_raw_item（ADR 0019 阶段 2：link_key 幂等主键 + content_fp 编辑检测）
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     inserted = 0
     filtered = 0
+    edited = 0
+    ecom_noise = 0
     for it in items:
         if it.get("_error"):
             continue
@@ -2020,16 +2066,86 @@ def _store_items(conn, source: dict, stype: str, items: list[dict], adapter: str
         h = hashlib.sha256(f"{title}|{link}".encode("utf-8")).hexdigest()
         # P1：优先用本条目自带信号；否则用 HN 评论映射（仅对实际入库的条目生效）
         signal = it.get("community_signal") or comment_map.get(it.get("object_id")) or None
+
+        # 编辑检测：本源内同 link_key 再次出现 → 已见过。指纹不同 = 消息被编辑过
+        # （改金额/改截止/补领取步骤），更新原行并留痕，**不产生第二条**。
+        lk = urlnorm.link_key(link)
+        fp = urlnorm.content_fp(title, body)
+        if lk:
+            seen = conn.execute(
+                "SELECT id, content_fp FROM t_raw_item "
+                "WHERE source_id=? AND link_key=? ORDER BY id LIMIT 1",
+                (source["id"], lk),
+            ).fetchone()
+            if seen is not None:
+                if seen["content_fp"] is None:
+                    # 回填老行的基线指纹（不判为编辑：我们无从得知它此前是什么）
+                    conn.execute("UPDATE t_raw_item SET content_fp=? WHERE id=?",
+                                 (fp, seen["id"]))
+                elif seen["content_fp"] != fp:
+                    conn.execute(
+                        "UPDATE t_raw_item SET title=?, raw_content=?, content_fp=?, "
+                        "fetched_at=? WHERE id=?",
+                        (title, body, fp, now, seen["id"]),
+                    )
+                    conn.execute(
+                        """INSERT INTO t_audit_log
+                               (profile_id, actor, action, target_type, target_id, detail)
+                           VALUES (?, 'system', 'raw_item_edit', 'raw_item', ?, ?)""",
+                        (PROFILE_DEFAULT, str(seen["id"]),
+                         json.dumps({"source_id": source["id"], "url": link[:300],
+                                     "old_fp": seen["content_fp"][:12],
+                                     "new_fp": fp[:12]}, ensure_ascii=False)),
+                    )
+                    edited += 1
+                continue  # 已见过：完全重复或刚处理过编辑
+
+        # 时效度量回填（2026-10-06 诊断：37.3% 条目无 published_at，整类延迟不可见）。
+        # 条目没带时间就回填 published_at=fetched_at，并在 extra 打 published_estimated
+        # 标——延迟分布查询必须排除这些行（json_extract(extra,'$.published_estimated')
+        # IS NULL），否则热榜/聚合类以 0min 假象拉低统计。这是修测量不是修延迟。
+        published = it.get("published")
+        extra_raw = it.get("extra")
+        if not published:
+            published = now
+            try:
+                cfg = json.loads(extra_raw) if extra_raw else {}
+                if not isinstance(cfg, dict):
+                    cfg = {}
+            except (ValueError, TypeError):
+                cfg = {}
+            cfg["published_estimated"] = True
+            extra_raw = json.dumps(cfg, ensure_ascii=False)
+
+        # 电商价格噪声：入库即终态（2026-10-06）。实测 T0 近 24h 入库 26% 是
+        # 「亓/拍下/返现/券后」型返佣垃圾——它们几乎变不成话题，却每条要吃
+        # entity 的 3 轮重跑预算（MAX_RELINK_PER_RUN=4000，而真积压 11,013）。
+        # 不丢弃（宪法「信息不失踪」）：行仍在库里可审计，只是 processed=2 终态。
+        processed = 0
+        if stype == "TELEGRAM_WEB" and is_ecom_noise(title):
+            processed = 2
+            ecom_noise += 1
+            try:
+                cfg = json.loads(extra_raw) if extra_raw else {}
+            except (ValueError, TypeError):
+                cfg = {}
+            if not isinstance(cfg, dict):
+                cfg = {}
+            cfg["terminal"] = "ecom_noise"
+            extra_raw = json.dumps(cfg, ensure_ascii=False)
+
         cur = conn.execute(
             """
             INSERT OR IGNORE INTO t_raw_item (
                 profile_id, source_id, content_hash, title, raw_content, url,
-                published_at, fetched_at, encoding, adapter_name, community_signal, extra
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                published_at, fetched_at, encoding, adapter_name, community_signal, extra,
+                link_key, content_fp, processed
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 PROFILE_DEFAULT, source["id"], h, title, body, link,
-                it.get("published"), now, enc, adapter, signal, it.get("extra"),
+                published, now, enc, adapter, signal, extra_raw,
+                lk, fp, processed,
             ),
         )
         inserted += cur.rowcount
@@ -2040,7 +2156,131 @@ def _store_items(conn, source: dict, stype: str, items: list[dict], adapter: str
                 (signal, h),
             )
     # 返回外链线索（供 run_scan 统一进候选池）
-    return [{"inserted": inserted, "count": len(items), "filtered": filtered, "external_links": external_links}]
+    return [{"inserted": inserted, "count": len(items), "filtered": filtered,
+             "edited": edited, "ecom_noise": ecom_noise,
+             "external_links": external_links}]
+
+
+def mark_ecom_terminal(conn, limit: int = 5000, dry_run: bool = False) -> dict:
+    """把**存量**电商价格噪声行置终态（2026-10-06）。
+
+    入库时打标只对**新抓的**行生效（`_store_items` 里的 ecom_noise 分支），而库里
+    已经躺着每天 180 条×多天的返佣垃圾，它们 processed=0，还在按 3 轮/条的规则
+    抢 `entity.MAX_RELINK_PER_RUN=4000` 的重跑预算——而真羊毛的待实体化积压
+    上万条，预算才是瓶颈。
+
+    只动 `processed=0` 的行：**已关联上话题的一律不碰**（那说明它侥幸成了话题，
+    人工/判定器可能已经认可它）。理由随 `extra.terminal='ecom_noise'` 留痕，
+    可按 JSON 条件反查回捞。
+    """
+    rows = conn.execute(
+        "SELECT id, title FROM t_raw_item WHERE processed=0 "
+        "ORDER BY id DESC LIMIT ?", (int(limit),)
+    ).fetchall()
+    marked = 0
+    for r in rows:
+        if not is_ecom_noise(r["title"]):
+            continue
+        marked += 1
+        if dry_run:
+            continue
+        conn.execute(
+            "UPDATE t_raw_item SET processed=2, extra=json_set("
+            "COALESCE(NULLIF(extra,''),'{}'), '$.terminal', 'ecom_noise') WHERE id=?",
+            (r["id"],),
+        )
+    if not dry_run:
+        conn.commit()
+    remaining = conn.execute(
+        "SELECT COUNT(*) c FROM t_raw_item WHERE processed=0").fetchone()["c"]
+    return {"scanned": len(rows), "marked": marked, "pending_total": int(remaining),
+            "dry": dry_run}
+
+
+def backfill_identity_keys(conn, limit: int = 5000, dry_run: bool = False) -> dict:
+    """回填历史行的 link_key / content_fp（ADR 0019 阶段 2）。
+
+    老行这两列都是 NULL，在回填前它们对去重与编辑检测是**隐形**的：一条被编辑过的
+    消息再次被抓到时 link_key 为 NULL、走不到「已见过」分支，会作为新行入库。
+    本函数按 id 升序分批回填，批大小可控——真库 3.7 万行，单事务全量回填会和
+    3h 心跳/2 分钟 T0 层抢写锁（WAL 下一个写者阻塞全局）。
+
+    不做去重合并：只补键。存量里已经存在的重复行留给话题层聚类处理，
+    在这层擅自合并等于替用户做不可逆决定（宪法第三条）。
+    """
+    rows = conn.execute(
+        "SELECT id, title, raw_content, url FROM t_raw_item "
+        "WHERE link_key IS NULL AND url IS NOT NULL AND url <> '' "
+        "ORDER BY id LIMIT ?",
+        (int(limit),),
+    ).fetchall()
+    filled = 0
+    no_url = 0
+    for r in rows:
+        lk = urlnorm.link_key(r["url"])
+        if not lk:
+            no_url += 1
+            continue
+        fp = urlnorm.content_fp(r["title"], r["raw_content"])
+        if not dry_run:
+            conn.execute("UPDATE t_raw_item SET link_key=?, content_fp=? WHERE id=?",
+                         (lk, fp, r["id"]))
+        filled += 1
+    if not dry_run:
+        conn.commit()
+    remaining = conn.execute(
+        "SELECT COUNT(*) c FROM t_raw_item "
+        "WHERE link_key IS NULL AND url IS NOT NULL AND url <> ''").fetchone()["c"]
+    return {"scanned": len(rows), "filled": filled, "no_url": no_url,
+            "remaining": int(remaining), "dry": dry_run}
+
+
+def backfill_published_estimates(conn, limit: int = 5000, dry_run: bool = False) -> dict:
+    """给历史行的 published_at 空值回填 fetched_at 并打 published_estimated 标
+    （2026-10-06 时效诊断：全库 37.3% 条目无 published_at，TOHUB/REBANG/HTML_LIST
+    等整类 100% 缺失，延迟分布对这些信源不可见）。
+
+    只补「published_at 为空」的行，绝不覆盖真实时间戳；与入库路径（_store_items）
+    同一标记口径，延迟统计查询用 json_extract(extra,'$.published_estimated') 排除。
+    按 id 升序分批（真库约 1.5 万行，单事务全量回填会和 3h 心跳 / 2 分钟 T0 层抢
+    写锁——WAL 下一个写者阻塞全局），CLI: radar.py published-backfill。
+    """
+    rows = conn.execute(
+        "SELECT id, fetched_at, extra FROM t_raw_item "
+        "WHERE published_at IS NULL AND fetched_at IS NOT NULL "
+        "ORDER BY id LIMIT ?",
+        (int(limit),),
+    ).fetchall()
+    filled = 0
+    skipped = 0
+    for r in rows:
+        # 历史坏格式 fetched_at（2026-08-09 形态 bug）不回填——把垃圾时间当发布时间
+        # 等于制造新脏数据；这些行留给人工清理（诊断确认 2026-10-04 后新增为 0）。
+        try:
+            datetime.fromisoformat(str(r["fetched_at"]).replace("Z", "+00:00"))
+        except ValueError:
+            skipped += 1
+            continue
+        if not dry_run:
+            try:
+                cfg = json.loads(r["extra"]) if r["extra"] else {}
+                if not isinstance(cfg, dict):
+                    cfg = {}
+            except (ValueError, TypeError):
+                cfg = {}
+            cfg["published_estimated"] = True
+            conn.execute(
+                "UPDATE t_raw_item SET published_at=?, extra=? WHERE id=?",
+                (r["fetched_at"], json.dumps(cfg, ensure_ascii=False), r["id"]),
+            )
+        filled += 1
+    if not dry_run:
+        conn.commit()
+    remaining = conn.execute(
+        "SELECT COUNT(*) c FROM t_raw_item "
+        "WHERE published_at IS NULL AND fetched_at IS NOT NULL").fetchone()["c"]
+    return {"scanned": len(rows), "filled": filled, "bad_fetched_skipped": skipped,
+            "remaining": int(remaining), "dry": dry_run}
 
 
 def _parse_iso_safe(s: str | None) -> datetime | None:
@@ -2138,12 +2378,14 @@ def run_scan(conn, limit: int | None = None, source_id: int | None = None, dry_r
     success = fail = new_items = 0
     ext_domains: list[str] = []
     fail_notes: list[tuple[int, str, str]] = []
+    failed_sources: list[dict] = []
     for s in sources:
         res = crawl_source(conn, dict(s))
         if res and res[0].get("_error"):
             fail += 1
             err = str(res[0]["_error"])
             fail_notes.append((s["id"], s.get("name") or "", err))
+            failed_sources.append(s)
             print(f"  [FAIL] [{s['id']}] {s['name']}: {err}")
         elif res:
             success += 1
@@ -2156,6 +2398,39 @@ def run_scan(conn, limit: int | None = None, source_id: int | None = None, dry_r
         else:
             fail += 1
             fail_notes.append((s["id"], s.get("name") or "", "empty result"))
+            failed_sources.append(s)
+
+    # 批末定向重试（2026-10-06 时效修复）：2026-10-03 14:30 批 ok=13/fail=72（15%），
+    # 该 3h 窗近全漏，只能等 3h 后下一批补回——批内失败原本只记 t_scan_log 无补偿。
+    # 只对已失败源原样重抓一次：crawl_source 内部的间隔自适应/熔断/打戳逻辑照常
+    # 生效，网络成本仅落在失败子集上，不给成功源加量。
+    retried = len(failed_sources)
+    recovered = 0
+    if failed_sources:
+        print(f"  [retry] 批末对 {retried} 个失败源定向重试一次")
+        still_failed: list[tuple[int, str, str]] = []
+        for s in failed_sources:
+            res = crawl_source(conn, dict(s))
+            if res and res[0].get("_error"):
+                still_failed.append((s["id"], s.get("name") or "", str(res[0]["_error"])))
+                print(f"  [FAIL-R] [{s['id']}] {s['name']}: {res[0]['_error']}")
+            elif res:
+                success += 1
+                ins = int(res[0].get("inserted") or 0)
+                new_items += ins
+                ext_domains.extend(res[0].get("external_links") or [])
+                print(f"  [OK-R]   [{s['id']}] {s['name']}: 重试成功, 新入库 {ins}")
+            else:
+                still_failed.append((s["id"], s.get("name") or "", "empty result"))
+        recovered = retried - len(still_failed)
+        fail = len(still_failed)
+        fail_notes = still_failed
+        if recovered:
+            print(f"  [retry] 重试翻案 {recovered}/{retried} 个失败源")
+        total = success + fail
+        if total >= 5 and fail * 2 > total:
+            print(f"  [WARN] 批末重试后成功率仍 {success}/{total}（<50%）——疑似代理/网络链路"
+                  f"崩塌（对照 2026-10-03 14:30 批），请检查 RADAR_PROXY 与出口连通性")
 
     # 信源自举钩子（开放世界探索）：抓取页面的跨域外链 → 候选信源池 + 反常检测
     if ext_domains:
@@ -2179,7 +2454,9 @@ def run_scan(conn, limit: int | None = None, source_id: int | None = None, dry_r
         ),
     )
     conn.commit()
-    return {"batch_id": batch_id, "sources": len(sources), "success": success, "fail": fail, "new_items": new_items}
+    return {"batch_id": batch_id, "sources": len(sources), "success": success,
+            "fail": fail, "new_items": new_items,
+            "retried": retried, "recovered": recovered}
 
 
 # ============ F2 信号源参与模式（ADR 0008） ============

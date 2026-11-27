@@ -145,6 +145,89 @@ class TestDryRunTrialFetch(unittest.TestCase):
             "清单模式绝不触发抓取")
 
 
+class TestBatchEndRetry(unittest.TestCase):
+    """批末对失败源定向重试（2026-10-06 时效修复：10-03 14:30 批 15% 成功率，
+    该 3h 窗近全漏只能等下一批）。重试翻案的源计入 success/new_items，
+    重试后仍失败才留在 fail；崩塌（成功率<50%）时批日志必须 WARN。"""
+
+    def setUp(self):
+        self.conn, self.dbpath = _mem_conn()
+        self.sids = [_mk_source(self.conn, f"重试源{i}") for i in range(4)]
+        self.conn.commit()
+        self._orig_crawl = fetcher.crawl_source
+
+    def tearDown(self):
+        fetcher.crawl_source = self._orig_crawl
+        self.conn.close()
+        if os.path.exists(self.dbpath):
+            os.remove(self.dbpath)
+
+    def test_half_failed_recovered_by_retry(self):
+        ok = [{"inserted": 2, "count": 2, "filtered": 0, "external_links": []}]
+        err = [{"_error": "URLError: connection refused"}]
+        # 4 源（id 序抓取）：源1/源4 成功、源2/源3 失败 → 批末重试源2 翻案、源3 仍失败。
+        # 「重试时恢复」用主循环末次调用后的相位标记模拟。
+        calls = {"n": 0}
+
+        def crawl(conn, s):
+            calls["n"] += 1
+            if calls["n"] == 4:            # 主循环结束，进入批末重试前
+                conn_phase["on"] = True
+            if s["id"] == self.sids[1]:
+                return ok if conn_phase["on"] else err
+            if s["id"] == self.sids[2]:
+                return err
+            return ok
+
+        conn_phase = {"on": False}
+        fetcher.crawl_source = crawl
+        stat = fetcher.run_scan(self.conn)
+        self.assertEqual(stat["sources"], 4)
+        self.assertEqual(stat["retried"], 2)
+        self.assertEqual(stat["recovered"], 1)
+        self.assertEqual(stat["success"], 3)
+        self.assertEqual(stat["fail"], 1)
+        self.assertEqual(stat["new_items"], 6)  # 源1/源4/源2(重试翻案) 各 +2
+        # t_scan_log 里的成败与返回值一致（重试后口径）
+        row = self.conn.execute(
+            "SELECT success_count, fail_count FROM t_scan_log").fetchone()
+        self.assertEqual(row["success_count"], 3)
+        self.assertEqual(row["fail_count"], 1)
+
+    def test_collapse_warns_when_majority_still_fail(self):
+        # WARN 阈值 total>=5：补 2 源凑 6 源批次，1 成 5 败 → 必 WARN
+        extra = [_mk_source(self.conn, f"崩塌源{i}") for i in range(2)]
+        self.conn.commit()
+        all_ids = self.sids + extra
+        err = [{"_error": "SSLEOFError"}]
+        ok = [{"inserted": 1, "count": 1, "filtered": 0, "external_links": []}]
+        fetcher.crawl_source = lambda conn, s: (ok if s["id"] == all_ids[0] else err)
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            stat = fetcher.run_scan(self.conn)
+        out = buf.getvalue()
+        self.assertEqual(stat["fail"], 5)
+        self.assertEqual(stat["success"], 1)
+        self.assertIn("[WARN]", out)
+        self.assertIn("[retry]", out)
+
+    def test_all_success_skips_retry(self):
+        ok = [{"inserted": 1, "count": 1, "filtered": 0, "external_links": []}]
+        calls = {"n": 0}
+
+        def crawl(conn, s):
+            calls["n"] += 1
+            return ok
+
+        fetcher.crawl_source = crawl
+        stat = fetcher.run_scan(self.conn)
+        self.assertEqual(stat["retried"], 0)
+        self.assertEqual(stat["recovered"], 0)
+        self.assertEqual(calls["n"], 4)  # 无重试：每源恰好抓一次
+
+
 class TestParticipationMode(unittest.TestCase):
     """F2：留痕 + signal_only 独供话题判定 + ledger 准入判负。"""
 

@@ -55,19 +55,54 @@ class DoctorOutputQuality(_TempDbCase):
         )
         self.conn.commit()
 
-    def _backfill(self, entries):
+    def _daily(self, created: datetime, alive: int):
+        """日报记录（2026-10-06 起 doctor 的「留白」判定只看日报，不看总榜）。
+
+        理由：总榜是按需刷新的累计视图，一天没刷总榜不代表这天没出货；日报才是
+        每日产品。此前 doctor 把两者合并进同一个日期键，且总榜总在日报 6 分钟后
+        写（audit id 更大、倒序先遇到），于是**日报 alive=0 被总榜结构性掩盖**，
+        体检在「今天一单没出」的日子照样打 ✅。
+        """
+        self.conn.execute(
+            "INSERT INTO t_audit_log (profile_id, actor, action, target_type, target_id, detail, created_at)"
+            " VALUES (?, 'system', 'digest_daily', 'report', 'r', ?, ?)",
+            (PROFILE_DEFAULT, json.dumps({"alive": alive, "shown": alive}), _utc_iso(created)),
+        )
+        self.conn.commit()
+
+    def _backfill(self, entries, daily: bool = True):
         """按时间正序插入（id 随时间递增，倒序查询时 rows[0]=最新一条）。"""
+        writer = self._daily if daily else self._ledger
         for created, alive in sorted(entries):
-            self._ledger(created, alive)
+            writer(created, alive)
 
     def test_no_ledger_hint(self):
         checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
         self.assertEqual(_levels(checks)["产出质量"], doctor.HINT)
 
-    def test_fresh_ledger_ok(self):
-        self._ledger(datetime.now(timezone.utc) - timedelta(hours=2), alive=5)
+    def test_fresh_daily_ok(self):
+        self._daily(datetime.now(timezone.utc) - timedelta(hours=2), alive=5)
         checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
         self.assertEqual(_levels(checks)["产出质量"], doctor.OK)
+
+    def test_ledger_only_is_hint_not_ok(self):
+        """只有总榜、没有日报时**不能报 OK**——我们并不知道日报出了几单。"""
+        self._ledger(datetime.now(timezone.utc) - timedelta(hours=2), alive=5)
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        self.assertEqual(_levels(checks)["产出质量"], doctor.HINT)
+        self.assertIn("没有日报", next(
+            c["msg"] for c in checks if c["name"] == "产出质量"))
+
+    def test_ledger_does_not_mask_blank_daily(self):
+        """核心回归：总榜 alive>0 不能掩盖同一天日报 alive=0。"""
+        now = datetime.now(timezone.utc)
+        self._daily(now - timedelta(hours=1), 0)
+        self._ledger(now - timedelta(minutes=30), 24)   # 总榜总在日报之后跑
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        self.assertEqual(_levels(checks)["产出质量"], doctor.INFO)
+        msg = next(c["msg"] for c in checks if c["name"] == "产出质量")
+        self.assertIn("日报 alive=0", msg)
+        self.assertIn("总榜 alive=24", msg)
 
     def test_stale_ledger_info(self):
         # 2026-09-28 判决（ADR 0004）：24h 断供是度量仪器待重设计，降 INFO 不进退出码
@@ -96,6 +131,12 @@ class DoctorOutputQuality(_TempDbCase):
 
 
 class DoctorFeedbackLoop(_TempDbCase):
+    """ADR 0020 缺陷二守卫：判据按 t_audit_log.actor 拆分真用户反馈与 agent 自查。
+
+    旧判据 `fb30==0 and act30==0` 会被 agent 自评灌满的 fb30 掩盖，导致唯一
+    不可自证的 act=1 被输出成 OK。改后：只有 actor='user' 的反馈才算用户反馈。
+    """
+
     def _mk_topic(self, tid: int = 1):
         self.conn.execute(
             "INSERT INTO t_topic (id, profile_id, title, created_at) VALUES (?,?,?,?)",
@@ -103,23 +144,46 @@ class DoctorFeedbackLoop(_TempDbCase):
         )
         self.conn.commit()
 
+    def _add_feedback(self, topic_id: int, actor: str, reason: str = "有用"):
+        """走真实路径落 feedback + 审计行（审计行带 actor，是新判据的数据源）。"""
+        now = _utc_iso(datetime.now(timezone.utc))
+        self.conn.execute(
+            "INSERT INTO t_feedback (profile_id, topic_id, feedback, reason,"
+            " recorded_at, created_at) VALUES (?,?, 'useful', ?, ?, ?)",
+            (PROFILE_DEFAULT, topic_id, reason, now, now),
+        )
+        self.conn.execute(
+            "INSERT INTO t_audit_log (profile_id, actor, action, target_type, target_id,"
+            " detail, created_at) VALUES (?,?, 'feedback', 'topic', ?, ?, ?)",
+            (PROFILE_DEFAULT, actor, str(topic_id),
+             '{"feedback": "useful", "reason": "%s"}' % reason, now),
+        )
+        self.conn.commit()
+
+    def _loop_level(self):
+        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
+        return _levels(checks)["反馈闭环"], next(
+            c["msg"] for c in checks if c["name"] == "反馈闭环")
+
     def test_no_feedback_no_act_warn(self):
         checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
         self.assertEqual(_levels(checks)["反馈闭环"], doctor.WARN)
 
+    def test_agent_only_feedback_still_warns(self):
+        """新守卫：光有 agent 自查不算闭环活着——这正是旧判据漏掉的情形。"""
+        self._mk_topic()
+        self._add_feedback(1, "agent", "verify: 机器核验")
+        level, _ = self._loop_level()
+        self.assertEqual(level, doctor.WARN)
+
     def test_recent_feedback_ok(self):
         self._mk_topic()
-        now = datetime.now(timezone.utc)
-        self.conn.execute(
-            "INSERT INTO t_feedback (profile_id, topic_id, feedback, recorded_at, created_at)"
-            " VALUES (?,?, 'useful', ?, ?)",
-            (PROFILE_DEFAULT, 1, _utc_iso(now), _utc_iso(now)),
-        )
-        self.conn.commit()
-        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
-        self.assertEqual(_levels(checks)["反馈闭环"], doctor.OK)
+        self._add_feedback(1, "user", "有用")
+        level, _ = self._loop_level()
+        self.assertEqual(level, doctor.OK)
 
     def test_act_counts_as_loop_alive(self):
+        """act 本身即最强参与信号：有 act 就不能判 WARN。"""
         self._mk_topic()
         now = datetime.now(timezone.utc)
         self.conn.execute(
@@ -128,8 +192,18 @@ class DoctorFeedbackLoop(_TempDbCase):
             (PROFILE_DEFAULT, 1, _utc_iso(now - timedelta(days=10))),
         )
         self.conn.commit()
-        checks = doctor.run_checks(self.conn, proxy_probe=lambda a: True)
-        self.assertNotEqual(_levels(checks)["反馈闭环"], doctor.WARN)
+        level, _ = self._loop_level()
+        self.assertNotEqual(level, doctor.WARN)
+
+    def test_actor_split_is_visible_in_message(self):
+        """真伪比例必须出现在文案里——比例藏起来就等于绿灯。"""
+        self._mk_topic()
+        self._add_feedback(1, "user", "有用")
+        self._add_feedback(1, "agent", "verify: x")
+        _, msg = self._loop_level()
+        self.assertIn("真用户反馈 1 条", msg)
+        self.assertIn("agent 自查 1 条", msg)
+        self.assertIn("观察指标", msg)
 
 
 class ValueAnchor(unittest.TestCase):

@@ -452,12 +452,17 @@ class TestAdversarialFixes(unittest.TestCase):
             (PROFILE_DEFAULT,),
         )
         sid = cur.lastrowid
+        # 夹具日期必须相对 now（曾写死 2026-09-20/21——共现窗口 COOCCUR_WINDOW_DAYS
+        # =14 天，2026-10-04 起样本自然过期，测试变成定时炸弹）。用 3 天前/2 天前。
+        from datetime import datetime, timedelta, timezone as _tz
+        d1 = (datetime.now(_tz.utc) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+        d2 = (datetime.now(_tz.utc) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
         self.conn.execute(
-            """
+            f"""
             INSERT INTO t_raw_item (profile_id, source_id, content_hash, title, raw_content, url, fetched_at)
             VALUES
-              (?, ?, 'hash-1', 'Zhipu 竞品 NewBrand 推出免费额度活动', 'NewBrand 免费额度', 'https://x.example/1', '2026-09-20T00:00:00.000000Z'),
-              (?, ?, 'hash-2', 'NewBrand 官方公告：注册送 token 福利', 'NewBrand 送 token', 'https://x.example/2', '2026-09-21T00:00:00.000000Z')
+              (?, ?, 'hash-1', 'Zhipu 竞品 NewBrand 推出免费额度活动', 'NewBrand 免费额度', 'https://x.example/1', '{d1}'),
+              (?, ?, 'hash-2', 'NewBrand 官方公告：注册送 token 福利', 'NewBrand 送 token', 'https://x.example/2', '{d2}')
             """,
             (PROFILE_DEFAULT, sid, PROFILE_DEFAULT, sid),
         )

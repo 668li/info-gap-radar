@@ -37,8 +37,25 @@ from fetcher import is_safe_host
 import guards          # L2 护栏：候选转正前也要过硬剔除（游戏/课程站不许成为常驻信源）
 import score_core      # L1 评分：候选与主线提纯共用同一把可验证尺子
 
-#: 广告/垃圾/工具站黑名单（自动转正硬否决，防止候选池被导航站污染）
-AD_BLACKLIST = {
+#: 返佣镜像/中转站/灰产域——**事实名单**：条目级第零闸（digest._gate_reject）
+#: 与信源准入共用。入名条件（宪法纪律）：真库出示错例后才收，无错例只提形态不设防。
+MIRROR_DOMAINS = {
+    "yxflow.xyz",       # 返佣镜像站族（chatgpt.yxflow.xyz「GPT/Grok/Cloude国内镜像站」实证入池 id=1500）
+    "edumailshop.com",  # edu 邮箱成品号售卖（nav.edumails.cn「邮箱推荐」类；宪法 deny：成品号）
+    "edumail.vip",      # 同上
+    # 2026-10-06 日报质量轮补录（真库实锤，radar_live.db 只读查询）：
+    "laozhang.ai",      # LLM API 中转站博客（已误转正 t_source id=1023 ACTIVE/A，
+                        # 09-28 起 77 条 raw 全是 API 充值/报错排障帖；其产 2 条 topic
+                        # 1809/1810 均被判 admit=0 止损）。宪法「两不收」：先充值的
+                        # 返点类不收。误杀回捞=revive/白名单（拉黑只挡增量）。
+}
+
+#: 巨头/统计/备案域——**只用于信源准入硬否决**（这些域不该被自动转正为常驻信源，
+#: 防候选池被导航站扫描污染）。2026-10-06 体验式审查实锤：条目级闸若误用本表，
+# 会把 news.qq.com/serpapi.github.io/zhuanlan.zhihu.com/cloudflare.com 上的
+# 官方公告当返佣镜像杀掉（真库 2074/2091/1413/1420 等 8 条获救）——
+# 巨头域在信源准入是"不该成为信源"，在条目层是"官方羊毛的正当出处"。
+_GIANT_DOMAINS = {
     "google.com", "googleusercontent.com", "googlesyndication.com", "doubleclick.net",
     "baidu.com", "bdstatic.com", "qq.com", "weixin.qq.com", "weibo.com",
     "163.com", "sina.com.cn", "sohu.com", "toutiao.com", "zhihu.com", "douban.com",
@@ -50,6 +67,9 @@ AD_BLACKLIST = {
     "beian.miit.gov.cn", "icp.gov.cn", "beian.mps.gov.cn", "beian.gov.cn",
     "aliyuncs.com", "myqcloud.com",
 }
+
+#: 信源准入黑名单（原语义不变：自动转正硬否决 + 候选池拦截）。
+AD_BLACKLIST = _GIANT_DOMAINS | MIRROR_DOMAINS
 
 #: 发现窗口：detect_anomaly 只看最近 N 天的 raw_item
 ANOMALY_WINDOW_DAYS = 7
@@ -70,6 +90,32 @@ def _now_iso() -> str:
 # 域名规范化工具已上移到 db.py（数据层公共工具，避免与 entity 形成导入环）。
 # 此处从 db 导入，保持 discovery.canonical_domain / discovery.registrable_domain 对外可用（backtest 依赖）。
 from db import canonical_domain, registrable_domain
+
+
+def in_ad_blacklist(domain: str) -> bool:
+    """黑名单命中判定：精确域或其注册域（子域同罪）。
+
+    2026-10-03 核验教训：原为精确匹配，chatgpt.yxflow.xyz 绕过 yxflow.xyz 条目
+    经导航站扫描入池（t_source_candidate id=1500）。所有黑名单判定统一走本函数。
+    """
+    d = canonical_domain(domain or "")
+    if not d:
+        return False
+    return d in AD_BLACKLIST or registrable_domain(d) in AD_BLACKLIST
+
+
+def in_entry_killed(domain: str) -> bool:
+    """条目级第零闸专用（digest._gate_reject）：只认真镜像/中转域。
+
+    与 in_ad_blacklist 分表的原因：巨头域（qq.com/zhihu.com/github.io/
+    cloudflare.com…）在信源准入是"不该被自动转正为信源"，在条目层却是
+    "官方羊毛的正当出处"——一张表两套语义会把腾讯新闻稿/SerpApi 官方页
+    当返佣镜像误杀（2026-10-06 体验式审查判决：修复方向反了，当日纠偏）。
+    """
+    d = canonical_domain(domain or "")
+    if not d:
+        return False
+    return d in MIRROR_DOMAINS or registrable_domain(d) in MIRROR_DOMAINS
 
 
 def _existing_source_domains(conn) -> set[str]:
@@ -133,7 +179,7 @@ def record_candidate(conn, url_or_domain: str, origin: dict | None = None,
     if _src_regs is None:
         _src_regs = _existing_source_regs(conn)
     reg = registrable_domain(domain)
-    if reg in _src_regs or domain in AD_BLACKLIST:
+    if reg in _src_regs or in_ad_blacklist(domain):
         return False
     now = _now_iso()
     hits = _signal_hits(name)
@@ -551,7 +597,7 @@ def evaluate_and_promote(conn, daily_cap: int = DAILY_PROMOTE_CAP) -> dict:
             conn.execute("UPDATE t_source_candidate SET status='seen' WHERE id=?", (c["id"],))
             continue
         # 安全与黑名单
-        if c["domain"] in AD_BLACKLIST or not is_safe_host(_domain_to_url(c["domain"])):
+        if in_ad_blacklist(c["domain"]) or not is_safe_host(_domain_to_url(c["domain"])):
             stats["skipped"] += 1
             conn.execute("UPDATE t_source_candidate SET status='seen' WHERE id=?", (c["id"],))
             continue

@@ -277,6 +277,31 @@ def is_life_noise(text: str | None) -> bool:
     return bool(LIFE_NOISE_RE.search(text))
 
 
+# ============ 电商价格噪声（2026-10-06 真库实测，词表严格限定）============
+# 背景：T0 分钟层上线后，近 24 小时入库 684 条里有 180 条（26%）是「亓/拍下/
+# 返现/券后」型电商价格垃圾——策展频道转发淘宝联盟/京东返佣链接的特征词。
+#
+# 为什么值得处理：它们几乎都变不成话题，却**每条消耗 3 轮实体化重试**，
+# 而 `entity.MAX_RELINK_PER_RUN = 4000` 的重跑预算正是真羊毛的稀缺资源
+# （当前待实体化积压 11,013 条）。26% 的预算被垃圾吃掉是不可接受的。
+#
+# 为什么不用「直接丢弃」：宪法「信息不失踪」。所以处理方式是**入库即置终态**
+# （processed=2 + extra.terminal 留痕），条目仍在库里可审计可回捞，只是不再
+# 参与实体化——与 entity.py 既有的 no_tokens 终态同款纪律。
+#
+# 词表纪律（2026-09-30 用户打回过拍脑袋扩词）：**只收实测命中的 4 个词**，
+# 零扩展。全库交叉验证：52 条历史 admit=1 羊毛、当前榜上全部存活条目，
+# 命中数均为 **0**（误伤为零）。未拿到真库错例的形态一律不加。
+ECOM_NOISE_RE = re.compile(r"亓|拍下|返现|券后")
+
+
+def is_ecom_noise(text: str | None) -> bool:
+    """电商价格噪声判定（真实羊毛里出现即误伤，改本函数前先查真库）。"""
+    if not text:
+        return False
+    return bool(ECOM_NOISE_RE.search(text))
+
+
 def _hard_drop(title: str | None) -> bool:
     t = (title or "").lower()
     if any(w in t for w in _COURSE_DROP_TERMS):

@@ -621,6 +621,27 @@ def _bump_attempt(conn, raw_id: int, stats: dict) -> None:
         stats["retried"] += 1
 
 
+def _mark_no_token_terminal(conn, raw_id: int) -> None:
+    """无 token 条目直接置 processed=2 终态（extra.terminal='no_tokens' 记原因）。
+
+    extra 读改写保留既有键（同 _bump_attempt 的理由：extra 是共享 JSON 载体）。
+    """
+    row = conn.execute(
+        "SELECT extra FROM t_raw_item WHERE id=?", (raw_id,)).fetchone()
+    cfg: dict = {}
+    if row and row["extra"]:
+        try:
+            parsed = json.loads(row["extra"])
+            if isinstance(parsed, dict):
+                cfg = parsed
+        except (ValueError, TypeError):
+            cfg = {}
+    cfg["terminal"] = "no_tokens"
+    conn.execute(
+        "UPDATE t_raw_item SET processed=?, extra=? WHERE id=?",
+        (PROCESSED_ABANDONED, json.dumps(cfg, ensure_ascii=False), raw_id))
+
+
 def run_link(conn, threshold: float = DEFAULT_THRESHOLD, create_new: bool = True) -> dict:
     """对未处理 raw_item 执行证据归并。返回统计。
 
@@ -653,7 +674,8 @@ def run_link(conn, threshold: float = DEFAULT_THRESHOLD, create_new: bool = True
     ).fetchall()
 
     stats = {"total": 0, "linked": 0, "unmatched": 0, "rel_inserted": 0,
-             "new_topics": 0, "clusters": 0, "abandoned": 0, "retried": 0}
+             "new_topics": 0, "clusters": 0, "abandoned": 0, "retried": 0,
+             "no_tokens": 0}
     # 未匹配条目暂存（供聚类建话题）；含 source 的 category_code 用于圈层继承
     _source_cat = {
         s["id"]: s["category_code"]
@@ -687,8 +709,14 @@ def run_link(conn, threshold: float = DEFAULT_THRESHOLD, create_new: bool = True
         stats["total"] += 1
         raw_toks = tokenize((r["title"] or "") + " " + (r["raw_content"] or "")[:400])
         if not raw_toks:
-            conn.execute("UPDATE t_raw_item SET processed=1 WHERE id=?", (r["id"],))
-            stats["unmatched"] += 1
+            # 2026-10-05（信源利用不均诊断修复#5）：无 token 条目**永远不可关联**
+            #（匹配器输入为空），原先标 processed=1 留在「已处理」态且零 rel 行，
+            # 污染「零产出/独占率」统计口径——实测 194 条，316 OpenRouter 的
+            # URL-only 标题占 23。改判 processed=2 终态（同达上限放弃口径，
+            # extra.terminal 记原因）：reopen_unlinked 只捞 processed=1，它们
+            # 不会再被反复捞起，「第二轮 0 改写」的幂等性由此成立。
+            _mark_no_token_terminal(conn, r["id"])
+            stats["no_tokens"] += 1
             continue
 
         best_tid, best_score = None, 0.0
@@ -1011,7 +1039,8 @@ def main():
               f" | 自动建话题 {stat['new_topics']}（{stat['clusters']} 簇）"
               f" | 本轮新写关联 {stat['rel_inserted']} | 关联表总量 {rel_total}")
         print(f"[entity] 未关联留待下轮 {stat['retried']} | 达重试上限放弃 {stat['abandoned']}"
-              f"（上限 {LINK_ATTEMPT_CAP}，终态 processed={PROCESSED_ABANDONED}）")
+              f"（上限 {LINK_ATTEMPT_CAP}，终态 processed={PROCESSED_ABANDONED}）"
+              f" | 无token终态 {stat.get('no_tokens', 0)}")
     finally:
         conn.close()
 

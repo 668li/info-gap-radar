@@ -109,7 +109,6 @@
         }
       ]
     },
-
     "ai_vendor_free_quota": {
       "label": "AI厂商免费额度",
       "frequency": "daily",
@@ -1670,6 +1669,21 @@
           "keywords": "+AI +工具 +创业 +产品 +副业 +效率 +技术",
           "profiles": "entrepreneur,consumer",
           "notes": "中文技术创意社区·最新流，与热门互补增新鲜度"
+        }
+      ]
+    },
+    "nav_meta_source": {
+      "label": "导航站元信源（ADR 0018「导航即信源」：导航目录站→候选池→试抓→复核转正）",
+      "frequency": "daily",
+      "time_zone": "Asia/Shanghai",
+      "priority": 7,
+      "_notes": "元信源=发现器的发现器：一个导航站把几十上百个优惠官方入口组织好，引擎自己吃掉（目录条目带分类落 t_raw_item，站外优惠直链经 run_scan 既有 discovery 钩子入候选池）。纪律：只入池不转正（ADR 0015）；signal_only 参与模式（ADR 0008）。抽取点只认条目卡 data-url / site-go 主链，绝不盲抓全页外链（详情页「相关推荐」混广告店铺，2026-10-03 实测教训）。",
+      "entries": [
+        {
+          "name": "学生优惠项目导航·nav.edumails.cn",
+          "url": "https://nav.edumails.cn/",
+          "type": "nav_directory",
+          "notes": "WordPress+WebStack 系导航主题，全站 187 条目（wp-sitemap-posts-sites-1.xml 为权威增量源；RSS 已关）。2026-10-03 实测抽取 185/187（2 条源站数据缺失：#117 data-url 空、#382 脏数据且为 edu 邮箱售卖条目）。「邮箱推荐」分类与 edumail.vip/edumailshop.com 为成品号售卖风险，入池时整类/显式排除。"
         }
       ]
     }

@@ -75,6 +75,23 @@ INTERVAL_AUDIT_ACTION = "quality_interval_change"
 FREQUENCY_BASE = {"daily": 240, "every_12h": 720, "weekly_monday": 1440,
                   "weekly_rotation": 1440}
 
+# ---- ADR 0019 阶段 3：分层基准（T0/T1/T2）----
+#
+# ADR 0012 的基准锚解决了「间隔复利饿死」，但锚的**来源**仍是 frequency（一个粗粒度
+# 声明），于是不同性质的信源共用同一批基准：热榜聚合与官网公告都是 240 分钟。
+# 实测证据：近 7 天 top10 源占入库量 58%，其中微博热搜/今日热榜这类 7 天灌 1,100+
+# 条却与 AI 羊毛无关；而 15 个官网盯梢源全历史产出 0 条真羊毛。两者都不该和
+# 策展频道按同一节奏抓。
+#
+# 分层只调频不删源（2026-10-04 用户拍板）——删源是不可逆降权，在金标只有 6 条正例
+# 的规模下没有统计依据（ADR 0012 已定：能做的只有降频，不是暂停）。
+#
+# T0 与 T1 同为 60 分钟不是偷懒：T0 的分钟级节奏由 tg_watch 的独立间隔
+# （T0_INTERVAL_MIN=2 分钟，计划任务每 2 分钟唤醒）驱动，这里的 60 只是
+# 「分钟层停摆时」的全量扫描兜底。
+TIER_BASE_INTERVAL_MIN = {"T0": 60, "T1": 60, "T2": 1440}
+TIER_KEY = "tier"
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -198,12 +215,18 @@ def _load_extra(raw: str | None) -> dict:
 
 
 def resolve_base_interval(cfg: dict, frequency: str | None, fallback: int) -> int:
-    """取基准间隔：锚过就用锚，没锚则按 frequency 落一个**一次性**锚。
+    """取基准间隔：显式分层 > 已锚基准 > frequency 兜底。
 
-    只在第一次调用时产生锚（cfg 里没有该键），之后 extra_config 里带着它，
-    每轮重算都以它为基数 —— 这正是幂等的来源。锚本身也做钳制，防止把历史
-    脏值（5 年一抓）固化成基准。
+    ADR 0019 阶段 3：分层标记优先于既有锚。显式分层是一次有据可依的决策
+    （T0=策展频道 / T1=官方公告 / T2=热榜聚合兜底），它的优先级高于 frequency
+    这种粗粒度声明。分层被撤掉时回落到原有锚，不留任何半吊子状态。
+
+    本函数**不改 cfg**：调用方 run_quality 负责把返回值写回 cfg 作为新锚，
+    写回后每轮重算都以它为基数——ADR 0012 的幂等性由此保持。
     """
+    tier_base = TIER_BASE_INTERVAL_MIN.get(cfg.get(TIER_KEY))
+    if tier_base is not None:
+        return tier_base
     anchored = cfg.get(BASE_INTERVAL_KEY)
     if anchored is not None:
         try:

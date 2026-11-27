@@ -6,7 +6,8 @@ tests/test_receipt_loop.py — 四态回执闭环（2026-09-29 ADR 0009）回归
   ② 失败备注：❌ 行 #id 后第一个 | 前的自由文本随 reason 留痕（定向硬负样本燃料）；
      无备注行不会把标题误当备注
   ③ 行级幂等：重复扫描 / 加备注 / 改符号都不重复计分（前缀查重）
-  ④ 榜面回执：_render_ledger 顶部有固定回执四态行；置顶段标题=「今天先领这 3 个」
+  ④ 榜面回执：_render_ledger 顶部有固定回执四态行；置顶段标题按实际条数
+    （2026-10-06 修复 C：写 3 实际 1 的错例不得再发生）
   ⑤ interaction 事件表自洽：EVENT_TYPES/REWARD/POSITIVE/NEGATIVE 四集合一致，
      touch 无奖励语义（未观测 ≠ 负样本，2026-09-29 用户拍板）
 
@@ -192,7 +193,8 @@ class TestReceiptLoop(unittest.TestCase):
         lines = digest._render_ledger("2026-09-29", [t], [t], [], 0, 0, {}, {})
         text = "\n".join(lines)
         self.assertIn("回执四态", text)
-        self.assertIn("今天先领这 3 个", text)
+        # 标题诚实（2026-10-06 修复 C）：置顶 1 条写 1，不再写死 3
+        self.assertIn("今天先领这 1 个", text)
         for sym in ("✅", "❌", "🚫", "👀"):
             self.assertIn(sym, text)
 

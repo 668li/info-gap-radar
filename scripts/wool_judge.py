@@ -19,6 +19,7 @@ deadline 何时截止}。判定落 t_wool_judge（topic 级单条真相），dig
 
 用法：
     python scripts/radar.py wool-judge [--limit 200] [--redo] [--dry-run]
+    python scripts/radar.py wool-judge --selfcheck   # 充值后秒级确认 key 可用（不写库）
 """
 from __future__ import annotations
 
@@ -32,14 +33,28 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+import llm_providers  # 多提供方注册表（402 故障切换；端点/鉴权/JSON 解析单一真相）
+
 PROFILE_DEFAULT = "default"
-DEEPSEEK_API_URL = "https://api.deepseek.com/v1/chat/completions"
-JUDGE_MODEL = "deepseek-chat"
-JUDGE_TIMEOUT = 60
+# 提供方参数（端点/模型/key 环境变量）集中在 llm_providers.SPECS；此处两个常量
+# 是 deepseek 默认值兼测试篡改点（_guarded_endpoint 每次调用现读本模块变量）。
+DEEPSEEK_API_URL = llm_providers.SPECS["deepseek"]["url"]
+JUDGE_MODEL = llm_providers.SPECS["deepseek"]["model"]
+# 2026-10-03 接入推理型模型（internai/deepseek-v4-flash）后：max_tokens 要给
+# reasoning_content 留预算（300 会被思考吃光导致 content 为空），超时同步放宽。
+JUDGE_MAX_TOKENS = 2000
+JUDGE_TIMEOUT = 120
 DEFAULT_LIMIT = 200
 
 # 判定四要素键（digest 排序按此计完整度，勿单边增删）
 ELEMENT_KEYS = ("what", "how", "amount", "deadline")
+
+# 规则级默认理由（2026-10-06 修复 D）：LLM 返回的 reason 缺失/为空时落库与
+# 渲染统一用它——「判定器拒：未给出理由」这种既不诚实也不可行动的空话禁止
+# 再出现（真库错例 #2707 曾以无理由拒被埋全量流；历史报告 _before_board_0014
+# 里 7+ 条「未给出理由」实锤）。缺理由的语义是「LLM 侧没给（停摆/超时/字段
+# 缺失）」，不是「真的没有理由」。
+NO_REASON_FALLBACK = "LLM 未返回理由（停摆/超时）"
 
 JUDGE_SYSTEM = """你是「AI 羊毛榜」的主榜准入判定员。用户口径（2026-09-25 定稿）：只有「白给的、新出的、快过期的」可领取 AI/开发者/工具福利才算羊毛。你要判定：是否羊毛（存在可领取动作）、是否合规，并抽取四要素。
 
@@ -72,48 +87,26 @@ def _guarded_endpoint() -> str:
     """出网端点守卫：协议+域名白名单 + DNS 解析阻断私网/环回/链路本地。
 
     固定官方判定端点，防配置篡改与 DNS rebinding（ADR 0010 模块纪律，
-    写法对齐 Mimosa SSRF 建议：解析后逐 IP 校验边界）。"""
-    _u = urllib.parse.urlparse(DEEPSEEK_API_URL)
-    if _u.scheme != "https" or _u.hostname != "api.deepseek.com":
-        raise ValueError(f"判定 API 端点被篡改: {DEEPSEEK_API_URL!r}")
-    for _family, _stype, _proto, _canonname, sa in socket.getaddrinfo(
-            _u.hostname, 443, proto=socket.IPPROTO_TCP):
-        ip = ipaddress.ip_address(sa[0])
-        if (ip.is_private or ip.is_loopback or ip.is_link_local
-                or ip.is_reserved or ip.is_multicast):
-            raise ValueError(f"判定 API 解析到非公网地址: {ip}")
-    return DEEPSEEK_API_URL
+    写法对齐 Mimosa SSRF 建议：解析后逐 IP 校验边界）。实现已上移
+    llm_providers.guarded（自译共用同一守卫，避免两份漂移）。
+    """
+    return llm_providers.guarded(DEEPSEEK_API_URL,
+                                 llm_providers.SPECS["deepseek"]["host"])
 
 
-def _chat_json(system: str, user: str) -> dict:
-    """调 DeepSeek 取结构化判定（temperature=0，json_object，失败重试一次）。"""
-    key = os.environ.get("DEEPSEEK_API_KEY")
-    if not key:
-        raise RuntimeError("DEEPSEEK_API_KEY 未设置")
-    payload = json.dumps({
-        "model": JUDGE_MODEL, "temperature": 0, "max_tokens": 300,
-        "response_format": {"type": "json_object"},
-        "messages": [{"role": "system", "content": system},
-                     {"role": "user", "content": user}],
-    }).encode()
-    url = _guarded_endpoint()
-    req = urllib.request.Request(
-        url, data=payload,
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-        method="POST")
-    last_err = None
-    for _ in range(2):
-        try:
-            with urllib.request.urlopen(req, timeout=JUDGE_TIMEOUT) as r:
-                j = json.loads(r.read())
-            out = json.loads(j["choices"][0]["message"]["content"].strip())
-            if isinstance(out, dict):
-                return out
-            last_err = f"返回非对象: {type(out).__name__}"
-        except Exception as e:
-            last_err = f"{type(e).__name__}: {e}"
-            time.sleep(1)
-    raise RuntimeError(f"判定调用失败: {last_err}")
+def _chat_json(system: str, user: str, max_tokens: int = JUDGE_MAX_TOKENS,
+               timeout: int = JUDGE_TIMEOUT, provider: str | None = None) -> dict:
+    """调 LLM 取结构化判定（多提供方故障切换，见 llm_providers）。
+
+    provider=None：按 RADAR_LLM_PROVIDERS 顺序逐家尝试，402/429/5xx/超时
+    自动切下一家（2026-10-03 DeepSeek 402 停摆事故的直接对策）。
+    provider=名字：只打这一家（selfcheck 逐家探测用）。
+    max_tokens/timeout 可压缩：selfcheck 用个位数 token + 短超时做最小连通性
+    探测；判定主路径默认值不变。
+    """
+    out, _used = llm_providers.chat_json(system, user, max_tokens=max_tokens,
+                                         timeout=timeout, provider=provider)
+    return out
 
 
 def _clean_str(v, cap: int = 200) -> str | None:
@@ -125,7 +118,12 @@ def _clean_str(v, cap: int = 200) -> str | None:
 
 
 def judge_one(user_text: str) -> dict:
-    """判定单条并校验/清洗输出。字段契约见 t_wool_judge 表注释。"""
+    """判定单条并校验/清洗输出。字段契约见 t_wool_judge 表注释。
+
+    2026-10-06 修复 D：reason 缺失/为空时落规则级默认理由（NO_REASON_FALLBACK）
+    ——拒绝路径无理由直接写库，会让全量流渲染出「判定器拒：未给出理由」这种
+    空话（#2707 错例）。默认理由随行落库，历史 NULL 行由 digest 渲染层同源回落。
+    """
     out = _chat_json(JUDGE_SYSTEM, user_text)
     admit = out.get("admit")
     if isinstance(admit, str):
@@ -137,12 +135,73 @@ def judge_one(user_text: str) -> dict:
     return {
         "admit": 1 if admit else 0,
         "confidence": conf,
-        "reason": _clean_str(out.get("reason"), 80),
+        "reason": _clean_str(out.get("reason"), 80) or NO_REASON_FALLBACK,
         "what": _clean_str(out.get("what"), 60),
         "how": _clean_str(out.get("how"), 120),
         "amount": _clean_str(out.get("amount"), 60),
         "deadline": _clean_str(out.get("deadline"), 10),
     }
+
+
+SELFCHECK_SYSTEM = "API 连通性自检：只用 json 输出 {\"ok\":1}，别无他物。"
+
+
+def selfcheck() -> int:
+    """充值/换 key 后秒级确认判定器可用：逐家最小真实调用（max_tokens 个位数、
+    超时 10s）。
+
+    复用 _chat_json 全路径（端点守卫+鉴权+重试+故障切换），只是把
+    max_tokens/timeout 压到探测级；**绝不写库**（调用方在 db.init_db 之前短路）。
+    返回 0=至少一家可用；1=全不可用，stdout 每家一行可行动中文诊断
+    （无 key/402 余额/401·403 鉴权/网络超时/其他原样）。
+    """
+    if not llm_providers.configured():
+        # 按注册表**动态**列出缺哪几家（2026-10-05 修：文案曾硬编码 deepseek + stepfun，
+        # internai 入列并排到首位后却不出现在提示里——而 Phase 0 卡住时用户要的正是
+        # 「我到底该去哪个平台取哪个变量」这一句）
+        print("未配置任何 LLM key（判定器不可用）——按尝试顺序，缺的是：")
+        for name in llm_providers.order():
+            sp = llm_providers.SPECS[name]
+            print(f"  · {name}：设 {sp['key_envs'][0]}（到 {sp['portal']} 取 key）")
+        print("（本命令不写库；配好任一家即可重跑）")
+        return 1
+    rc = 1
+    for name in llm_providers.configured():
+        try:
+            # 512 而非个位数：推理型模型（internai/deepseek-v4-flash）会把小预算
+            # 全花在 reasoning_content 上，正文为空——自检预算必须够思考完再输出
+            _chat_json(SELFCHECK_SYSTEM, "回复一个字：好", max_tokens=512, timeout=15,
+                       provider=name)
+            print(f"判定器可用 model={llm_providers.model_of(name)}（provider={name}）")
+            rc = 0
+        except Exception as e:  # 自检要对一切失败形态给出诊断，不挑异常类型
+            print(llm_providers.diagnose(name, f"{type(e).__name__}: {e}"))
+    return rc
+
+
+def _judge_priority(t: dict) -> int:
+    """判定优先级键（2026-10-06 P1-3 判定吞吐恢复）：0=优先，1=普通。
+
+    真库口径（本轮诊断）：近 7 天入库 1017 条仅 10% 被判定；internai 通道恢复
+    后吞吐仍只有 3-9 条/日（10-05 判 3 vs 当日入库 80）——配额稀缺时**先判谁**
+    决定了谁先拿到四要素与准入资格。厂商∩福利词头（标题命中厂商族 ∧ 福利
+    信号词，词表唯一真相=entity.WOOL_VENDOR_FAMILY/_SIGNAL_WORDS）是大厂羊毛
+    上桌的必要子集（09-30 一次收割 16+ 条真大厂羊毛即此形态），排队插到最前。
+    判定器词表异常时降级为普通级（不阻断）。
+    """
+    title = str(t.get("title") or "")
+    try:
+        import entity
+        fams = entity._vendor_fams(entity.tokenize(title))
+        return 0 if (fams and entity._has_signal_word(title)) else 1
+    except Exception:
+        return 1
+
+
+def _prioritize(cands: list[dict], limit: int) -> list[dict]:
+    """候选判定顺序：厂商∩福利词头先行，同优先级内保持原序（稳定排序），
+    再按 limit 截断——配额花在刀刃上。"""
+    return sorted(cands, key=_judge_priority)[:limit]
 
 
 def _candidates(conn: sqlite3.Connection, limit: int, redo: bool) -> list[dict]:
@@ -152,7 +211,7 @@ def _candidates(conn: sqlite3.Connection, limit: int, redo: bool) -> list[dict]:
     if redo:
         return alive[:limit]
     judged = {r["topic_id"] for r in conn.execute("SELECT topic_id FROM t_wool_judge")}
-    return [t for t in alive if t["id"] not in judged][:limit]
+    return _prioritize([t for t in alive if t["id"] not in judged], limit)
 
 
 def judge_pool(conn: sqlite3.Connection, limit: int = DEFAULT_LIMIT,
@@ -163,20 +222,24 @@ def judge_pool(conn: sqlite3.Connection, limit: int = DEFAULT_LIMIT,
     ADR 0013：candidates 显式传入时用调用方名单（digest 判定前移——
     pipeline 6.75 先于搜索层 harvest， digest 自带的候选推导覆盖不到搜索层
     新条目），仍剔除已判定条目并按 limit 截断。
+
+    失败可见性（2026-10-03 验收 §2.3，doctor 第 13 项同病灶）：单条失败不再
+    静默——stats["error"] 记最后一次失败原因摘要（digest 判定前移的 CRIT 行
+    直接消费），跑批结束 stdout 打一行「本轮 N 条失败：最后错误=…」，不新建表。
     """
     if candidates is not None:
         judged = set()
         if not redo:
             judged = {r["topic_id"] for r in conn.execute("SELECT topic_id FROM t_wool_judge")}
-        cands = [t for t in candidates if t["id"] not in judged][:limit]
+        cands = _prioritize([t for t in candidates if t["id"] not in judged], limit)
     else:
         cands = _candidates(conn, limit, redo)
     stats = {"candidates": len(cands), "judged": 0, "admit": 0, "reject": 0,
-             "failed": 0, "dry_run": dry_run}
+             "failed": 0, "error": None, "dry_run": dry_run, "providers": {}}
     if not cands:
         return stats
 
-    def _work(t: dict) -> tuple[int, dict | None]:
+    def _work(t: dict) -> tuple[int, dict | None, str | None, str]:
         title = str(t.get("title") or "")
         user = f"标题：{title}\n来源：{t.get('origin_domain') or t.get('source_name') or '未知'}"
         if t.get("summary"):
@@ -186,17 +249,23 @@ def judge_pool(conn: sqlite3.Connection, limit: int = DEFAULT_LIMIT,
         if t.get("welfare_expiry"):
             user += f"\n登记截止：{t['welfare_expiry']}"
         try:
-            return t["id"], judge_one(user)
-        except Exception:
-            return t["id"], None
+            verdict = judge_one(user)
+            lm = llm_providers.last_used()   # 线程本地：谁判的谁记账
+            stamp = f"{lm[0]}:{lm[1]}" if lm else JUDGE_MODEL
+            return t["id"], verdict, None, stamp
+        except Exception as e:
+            return t["id"], None, f"{type(e).__name__}: {e}"[:200], JUDGE_MODEL
 
     with ThreadPoolExecutor(max_workers=4) as ex:
-        for tid, verdict in ex.map(_work, cands):
+        for tid, verdict, err, stamp in ex.map(_work, cands):
             if verdict is None:
                 stats["failed"] += 1
+                stats["error"] = err
                 continue
             stats["judged"] += 1
             stats["admit" if verdict["admit"] else "reject"] += 1
+            stats["providers"][stamp.split(":", 1)[0]] = \
+                stats["providers"].get(stamp.split(":", 1)[0], 0) + 1
             if not dry_run:
                 conn.execute(
                     """INSERT OR REPLACE INTO t_wool_judge
@@ -204,10 +273,16 @@ def judge_pool(conn: sqlite3.Connection, limit: int = DEFAULT_LIMIT,
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (tid, verdict["admit"], verdict["confidence"], verdict["reason"],
                      verdict["what"], verdict["how"], verdict["amount"],
-                     verdict["deadline"], JUDGE_MODEL),
+                     verdict["deadline"], stamp),
                 )
     if not dry_run:
         conn.commit()
+    if len(stats["providers"]) > 1:   # 单一来源不打扰（stdout 干净是既有契约）
+        mix = " → ".join(f"{k}×{v}" for k, v in sorted(stats["providers"].items()))
+        print(f"[wool-judge] 本轮判定来源混合：{mix}")
+    if stats["failed"]:
+        print(f"[wool-judge] 本轮 {stats['failed']} 条失败："
+              f"最后错误={stats['error'] or '未知'}")
     return stats
 
 

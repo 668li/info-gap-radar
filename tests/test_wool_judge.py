@@ -6,6 +6,11 @@ tests/test_wool_judge.py — LLM 四要素判定器回归（ADR 0010，2026-09-3
 - 判定器模块：judge_one 输出校验（admit 布尔/字符串、confidence 钳制、字段清洗）、
   completeness 四要素计数、_guarded_endpoint 端点守卫（协议/域名白名单 +
   解析 IP 阻断私网——Mimosa SSRF 建议落地，DNS rebinding 防线）
+- selfcheck 三态（2026-10-03 验收：402 停摆后充值要秒级确认 key 可用）：
+  无 key / 402 余额 / 超时 各给一行可行动诊断；成功打「判定器可用 model=…」
+  且调用是探测级（max_tokens 个位数 + 短超时）
+- judge_pool 失败可见性：stats["error"]=最后失败原因 + 跑批结束一行
+  「本轮 N 条失败：最后错误=…」（不再静默跳过，stdout，不新建表）
 - digest 消费：ledger_pool 判定拒全榜移除（judge_out 计数）/ 无判定走旧路径 /
   非AI消费羊毛窄词闸（品牌词窄匹配不误伤「美团 LongCat」类 AI 厂商条目）；
   _ledger_sort_key 元组序（四要素完整度 > 截止近 > 核验 > 新鲜，✅可达降权）
@@ -16,6 +21,8 @@ tests/test_wool_judge.py — LLM 四要素判定器回归（ADR 0010，2026-09-3
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import socket
@@ -28,12 +35,17 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+# tests/ 也要在 path 上：_llm_guard 是同目录辅助模块，
+# 只有 `discover -s tests` 才会自动把它加进来，显式跑 tests.X 时不会
+sys.path.insert(0, str(ROOT / "tests"))
 
 import db  # noqa: E402
 import digest  # noqa: E402
 import gate_eval  # noqa: E402
+import llm_providers  # noqa: E402
 import purify  # noqa: E402
 import wool_judge  # noqa: E402
+import _llm_guard  # noqa: E402
 
 
 def _mem_conn():
@@ -107,6 +119,145 @@ class TestCompleteness(unittest.TestCase):
         self.assertEqual(wool_judge.completeness(_verdict()), 4)
         v = _verdict(what=None, amount=None)
         self.assertEqual(wool_judge.completeness(v), 2)
+
+
+class TestSelfcheck(unittest.TestCase):
+    """--selfcheck 三态输出分支（_chat_json 全 mock：零网络零 DB，绝不写库）。"""
+
+    def _run(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = wool_judge.selfcheck()
+        return rc, buf.getvalue()
+
+    @staticmethod
+    def _env_without_key():
+        # 摘**注册表里所有** provider 的 key（2026-10-05 修）：只摘 DEEPSEEK_API_KEY
+        # 在只有一家时够用，扩到三家后就摘不干净——configured() 仍非空，自检会真发请求。
+        return _llm_guard.env_without_any_key()
+
+    def test_no_key_actionable(self):
+        with mock.patch.dict(os.environ, self._env_without_key(), clear=True):
+            rc, out = self._run()
+        self.assertEqual(rc, 1)
+        # 可行动：缺哪几家就逐家列出「变量名 + 去哪个平台取」（2026-10-05 起动态生成，
+        # 不再硬编码 deepseek/stepfun——internai 排到首位时它必须出现在提示里）
+        for name in llm_providers.order():
+            sp = llm_providers.SPECS[name]
+            self.assertIn(sp["key_envs"][0], out, f"提示缺 {name} 的变量名")
+            self.assertIn(sp["portal"], out, f"提示缺 {name} 的取 key 平台")
+
+    def test_402_points_to_recharge(self):
+        err = RuntimeError("判定调用失败: HTTPError: HTTP Error 402: Payment Required")
+        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-test"}):
+            with mock.patch.object(wool_judge, "_chat_json", side_effect=err):
+                rc, out = self._run()
+        self.assertEqual(rc, 1)
+        self.assertIn("余额不足", out)
+        self.assertIn("充值", out)
+        self.assertIn("402", out)
+
+    def test_timeout_diagnosed_as_network(self):
+        err = RuntimeError("判定调用失败: URLError: <urlopen error timed out>")
+        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-test"}):
+            with mock.patch.object(wool_judge, "_chat_json", side_effect=err):
+                rc, out = self._run()
+        self.assertEqual(rc, 1)
+        self.assertIn("网络不通/超时", out)
+
+    def test_success_prints_available_and_minimal_call(self):
+        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-test"}):
+            with mock.patch.object(wool_judge, "_chat_json",
+                                   return_value={"ok": 1}) as m:
+                rc, out = self._run()
+        self.assertEqual(rc, 0)
+        self.assertIn("判定器可用 model=deepseek-chat", out)
+        # 最小调用契约：压短超时（别等满 120s 才发现挂了）；max_tokens 须给推理型
+        # 模型留思考预算（2026-10-03 internai/deepseek-v4-flash 实测：个位数预算被
+        # reasoning_content 吃光导致 content 为空）——但仍是探测级非判定级
+        _, kw = m.call_args
+        self.assertGreaterEqual(kw["max_tokens"], 256)
+        self.assertLess(kw["max_tokens"], 1024)
+        self.assertLess(kw["timeout"], wool_judge.JUDGE_TIMEOUT)
+        # DeepSeek json_object 模式要求输入含 "json" 字样，缺了直接 400
+        self.assertIn("json", wool_judge.SELFCHECK_SYSTEM)
+
+
+class TestJudgePoolFailureVisibility(unittest.TestCase):
+    """跑批失败不再静默（2026-10-03 验收 §2.3，doctor 第 13 项同病灶）：
+    stats["error"]=最后失败原因摘要 + 跑批结束 stdout 一行汇总，不新建表。"""
+
+    def setUp(self):
+        self.conn, self.path = _mem_conn()
+        self.addCleanup(lambda: os.unlink(self.path))
+        self.addCleanup(self.conn.close)
+
+    def _topic(self, title: str) -> int:
+        """t_wool_judge.topic_id 外键引用 t_topic——先落真行再判（同 TestFeedbackHygiene）。"""
+        cur = self.conn.execute(
+            "INSERT INTO t_topic (profile_id, title, summary, circle_code, status,"
+            " discovery_channel, applicable_profiles, created_at, deleted)"
+            " VALUES (?, ?, '', 'default', 'ACTIVE', 'user_reported', '[\"default\"],',"
+            " strftime('%Y-%m-%dT%H:%M:%fZ','now'), 0)",
+            (db.PROFILE_DEFAULT, title))
+        self.conn.commit()
+        return cur.lastrowid
+
+    @staticmethod
+    def _ok_verdict():
+        return {"admit": 1, "confidence": 0.9, "reason": "AI羊毛",
+                "what": "w", "how": "h", "amount": "a", "deadline": None}
+
+    def test_partial_failure_records_error_and_prints_line(self):
+        cands = [_t(id=self._topic("failMe 免费领 Token"), title="failMe 免费领 Token"),
+                 _t(id=self._topic("passMe 免费领 Token"), title="passMe 免费领 Token")]
+
+        def flaky(user_text):
+            if "failMe" in user_text:
+                raise RuntimeError(
+                    "判定调用失败: HTTPError: HTTP Error 402: Payment Required")
+            return self._ok_verdict()
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with mock.patch.object(wool_judge, "judge_one", side_effect=flaky):
+                stats = wool_judge.judge_pool(self.conn, candidates=cands)
+        self.assertEqual(stats["judged"], 1)
+        self.assertEqual(stats["failed"], 1)
+        self.assertIn("402", stats["error"] or "")
+        out = buf.getvalue()
+        self.assertIn("本轮 1 条失败", out)
+        self.assertIn("最后错误=", out)
+        # 失败那条不写库，成功那条照常落库（t_wool_judge 单条真相语义不变）
+        rows = {r["topic_id"] for r in self.conn.execute(
+            "SELECT topic_id FROM t_wool_judge")}
+        self.assertEqual(rows, {2})
+
+    def test_all_failed_line_carries_count_and_reason(self):
+        cands = [_t(id=self._topic(f"fail{i} 免费领 Token"), title=f"fail{i} 免费领 Token")
+                 for i in (1, 2, 3)]
+        err = RuntimeError(
+            "判定调用失败: HTTPError: HTTP Error 402: Payment Required")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with mock.patch.object(wool_judge, "judge_one", side_effect=err):
+                stats = wool_judge.judge_pool(self.conn, candidates=cands)
+        self.assertEqual(stats["failed"], 3)
+        self.assertEqual(stats["judged"], 0)
+        self.assertIn("本轮 3 条失败：最后错误=", buf.getvalue())
+        self.assertIn("402", buf.getvalue())
+        self.assertFalse(list(self.conn.execute("SELECT 1 FROM t_wool_judge")))
+
+    def test_all_success_no_failure_line(self):
+        cands = [_t(id=self._topic("passMe 免费领 Token"), title="passMe 免费领 Token")]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with mock.patch.object(wool_judge, "judge_one",
+                                   return_value=self._ok_verdict()):
+                stats = wool_judge.judge_pool(self.conn, candidates=cands)
+        self.assertEqual(stats["failed"], 0)
+        self.assertIsNone(stats["error"])
+        self.assertEqual(buf.getvalue(), "")   # 全成功不打失败行，stdout 干净
 
 
 class TestGuardedEndpoint(unittest.TestCase):

@@ -278,7 +278,7 @@ def _gen_cooccur(conn, ont: dict, taken: set[str]) -> int:
     # 站点假设：羊毛信号条目 URL 的域名，尚未是信源/候选/黑名单
     for dom, title in site_titles.items():
         reg = discovery.registrable_domain(dom)
-        if reg in known_regs or reg in cand_regs or dom in discovery.AD_BLACKLIST:
+        if reg in known_regs or reg in cand_regs or discovery.in_ad_blacklist(dom):
             continue
         key = _norm(dom)
         if key in taken:
@@ -500,7 +500,7 @@ def seed_candidates(conn, cap: int = SITE_PROBE_CAP) -> dict:
         stats["checked"] += 1
         dom = (r["text"] or "").strip().lower()
         url = "https://" + dom
-        if dom in discovery.AD_BLACKLIST or not is_safe_host(url) \
+        if discovery.in_ad_blacklist(dom) or not is_safe_host(url) \
                 or discovery.registrable_domain(dom) in src_regs:
             conn.execute("UPDATE t_frontier_hypothesis SET status='dead', note=? WHERE id=?",
                          ("黑名单/不安全/已覆盖", r["id"]))
